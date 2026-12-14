@@ -5,6 +5,14 @@ All notable changes to the Datalyr React Native SDK will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `ipEchoHost` config option (default unset = off), iOS install lookup. When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier sent) for a server-signed token naming the device's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. Never after an ATT refusal (`att_not_authorized`), never on a match, and `initialize()` never waits for it. The SDK never reads or sends a raw IP.
+- The install lookup (`POST /attribution/deferred-lookup`) now sends `install_time`: the install's first SDK launch as ISO 8601 UTC with milliseconds, on the first lookup and on every retry.
+- `appAccountToken()` (instance and static): a UUID string the app can pass as the App Store `appAccountToken` purchase option. It is the UUID inside the install's anonymous id (`anon_<UUID>`), so it maps back to the id every event carries; it changes when `reset()` rotates the anonymous id. The SDK makes no purchase call.
+- `deferredLookupTimeoutRetry` config option (default false), iOS install lookup: a lookup that times out within the first hour after install is sent once more in the background after `app_install`, as the iOS SDK does. The retry spends no lookup attempt; its outcome event carries `timeout_retry: true`.
+
 ## [1.9.0] - 2026-11-25
 
 Minor version. Read the install change below before upgrading.

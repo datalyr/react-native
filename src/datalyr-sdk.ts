@@ -137,6 +137,11 @@ export class Datalyr {
     return datalyr.getAnonymousId();
   }
 
+  /** A UUID string for the App Store `appAccountToken` purchase option (see DatalyrSDKCore.appAccountToken). */
+  static appAccountToken(): string | null {
+    return datalyr.appAccountToken();
+  }
+
   static getAttributionData(): AttributionData {
     return datalyr.getAttributionData();
   }
