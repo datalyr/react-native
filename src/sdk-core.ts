@@ -955,7 +955,11 @@ export class DatalyrSDKCore {
     if (!isTimeoutRetry) {
       await attributionManager.recordDeferredLookupAttempt();
     }
-    const installTime = installTimeString(attributionManager.installTimeMsValue());
+    // install_time rides on the IP echo opt-in (ipEchoHost set): a default config sends
+    // exactly the lookup body it sent before.
+    const installTime = ipEchoUrl(this.state.config.ipEchoHost)
+      ? installTimeString(attributionManager.installTimeMsValue())
+      : undefined;
 
     // Fetched before the request so a device-info failure surfaces here, not as a
     // half-built body. getDeviceInfo() is cached after first resolution.
@@ -985,7 +989,8 @@ export class DatalyrSDKCore {
         ...(this.state.anonymousId ? { anonymous_id: this.state.anonymousId } : {}),
         ...(attStatus !== undefined ? { att_status: attStatus } : {}),
         // The install's first SDK launch (ISO 8601 UTC, ms), on the first lookup and on
-        // every retry, so a late lookup can be judged against the install moment.
+        // every retry, so a late lookup can be judged against the install moment. Only
+        // with ipEchoHost set (see above).
         ...(installTime ? { install_time: installTime } : {}),
       }),
     });

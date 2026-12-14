@@ -11,7 +11,8 @@
  *   event. The server only trusts an address inside a token it signed; the SDK never
  *   reads or sends a raw IP and sends no API key or identifier to the echo.
  * - `install_time`: the install's first SDK launch, ISO 8601 UTC with milliseconds, sent
- *   on the first lookup and on every retry.
+ *   on the first lookup and on every retry, only when `ipEchoHost` is set (the same
+ *   opt-in). With the default config the lookup body is unchanged.
  * - `appAccountToken`: the UUID inside the install's anonymous id (`anon_<UUID>`).
  */
 

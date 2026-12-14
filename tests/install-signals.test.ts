@@ -189,11 +189,20 @@ describe('install-signals helpers', () => {
 
 for (const [variant, createSDK] of variants) {
   describe(`${variant} — install signals`, () => {
-    it('sends install_time (ISO UTC, ms) on the first lookup and on a later-launch retry', async () => {
+    it('default config: no install_time on the lookup or its retry', async () => {
       respond = async () => { throw new Error('Network request failed'); };
       await launch(createSDK);
       relaunch();
       await launch(createSDK);
+      expect(deferredBodies).toHaveLength(2);
+      for (const body of deferredBodies) expect(body).not.toHaveProperty('install_time');
+    });
+
+    it('ipEchoHost set: sends install_time (ISO UTC, ms) on the first lookup and on a later-launch retry', async () => {
+      respond = async () => { throw new Error('Network request failed'); };
+      await launch(createSDK, { ipEchoHost: ECHO_HOST });
+      relaunch();
+      await launch(createSDK, { ipEchoHost: ECHO_HOST });
       expect(deferredBodies).toHaveLength(2);
       const stored = JSON.parse((await AsyncStorage.getItem('@datalyr/first_launch_time')) as string);
       for (const body of deferredBodies) {
@@ -332,8 +341,9 @@ for (const [variant, createSDK] of variants) {
 
       it('on: one background retry after app_install, spending no attempt, marked timeout_retry', async () => {
         hang();
-        await launch(createSDK, { deferredLookupTimeoutRetry: true });
+        await launch(createSDK, { deferredLookupTimeoutRetry: true, ipEchoHost: ECHO_HOST });
         expect(deferredBodies).toHaveLength(2);
+        expect(deferredBodies[0].install_time).toEqual(expect.any(String));
         expect(deferredBodies[1].install_time).toBe(deferredBodies[0].install_time);
         const names = trackedEvents.map((e) => e.name);
         expect(names.indexOf('app_install')).toBeGreaterThanOrEqual(0);
