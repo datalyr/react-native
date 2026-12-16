@@ -5,7 +5,9 @@ All notable changes to the Datalyr React Native SDK will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.10.0] - 2026-12-16
+
+Minor version. Every new option is off by default: with no config change the SDK behaves as 1.9.0.
 
 ### Added
 - `ipEchoHost` config option (default unset = off), iOS install lookup. When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier sent) for a server-signed token naming the device's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. Never after an ATT refusal (`att_not_authorized`), never on a match, and `initialize()` never waits for it. The SDK never reads or sends a raw IP.
