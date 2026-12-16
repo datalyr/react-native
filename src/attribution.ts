@@ -842,6 +842,14 @@ export class AttributionManager {
   }
 
   /**
+   * The install time (first SDK launch on this install) in epoch ms, or null when unknown.
+   * Sent with the deferred lookup as `install_time`.
+   */
+  installTimeMsValue(): number | null {
+    return this.installTimeMs;
+  }
+
+  /**
    * Minutes since install, or null when the install time is unknown. Drives the
    * ingest-lag retry: a `no_candidates` answer in the first hour may just mean the
    * click has not landed in the analytics store yet.
@@ -869,6 +877,14 @@ export class AttributionManager {
   async refundDeferredLookupAttempt(): Promise<void> {
     const attempts = (await Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
     await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, Math.max(0, attempts - 1));
+  }
+
+  /**
+   * False once the server has answered definitively. Gates the timeout retry, which
+   * belongs to an attempt already counted and so skips the attempt cap.
+   */
+  async isDeferredLookupOpen(): Promise<boolean> {
+    return (await Storage.getItem<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED)) !== true;
   }
 
   /**
