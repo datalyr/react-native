@@ -5,8 +5,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 let DeviceInfo: any = null;
 try {
   DeviceInfo = require('react-native-device-info');
-} catch (error) {
-  console.warn('react-native-device-info not available, using fallback device info');
+} catch {
+  // Optional. The Expo build loads this file too and never needs it, so the message is
+  // logged where the module is missed (fetchDeviceInfoInternal).
 }
 import 'react-native-get-random-values'; // Must load before uuid: it installs crypto.getRandomValues
 import { v4 as uuidv4 } from 'uuid';
@@ -462,6 +463,7 @@ const fetchDeviceInfoInternal = async (): Promise<DeviceInfoType> => {
 
   // If DeviceInfo is not available (like in Expo Go), use fallback
   if (!DeviceInfo) {
+    console.warn('react-native-device-info not available, using fallback device info');
     return {
       deviceId: await getOrCreateDeviceId(),
       model: Platform.OS === 'ios' ? 'iPhone' : 'Android',

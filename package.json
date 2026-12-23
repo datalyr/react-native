@@ -15,6 +15,7 @@
   "files": [
     "lib/",
     "src/",
+    "expo/",
     "ios/",
     "android/",
     "README.md",
@@ -102,13 +103,17 @@
   "react-native": "src/index.ts",
   "exports": {
     ".": {
+      "types": "./lib/index.d.ts",
       "react-native": "./src/index.ts",
       "default": "./lib/index.js"
     },
     "./expo": {
+      "types": "./lib/expo.d.ts",
       "react-native": "./src/expo.ts",
       "default": "./lib/expo.js"
-    }
+    },
+    "./app.plugin.js": "./app.plugin.js",
+    "./package.json": "./package.json"
   },
   "peerDependenciesMeta": {
     "expo-modules-core": {
