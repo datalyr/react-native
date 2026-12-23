@@ -253,6 +253,10 @@ class PlayInstallReferrerIntegration {
       if (this.referrerData[key]) data[key] = this.referrerData[key];
     }
 
+    // The same holds for every field above: no key without a value.
+    for (const key of Object.keys(data)) {
+      if (data[key] === undefined) delete data[key];
+    }
     return data;
   }
 }

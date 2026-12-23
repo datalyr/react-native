@@ -13,6 +13,7 @@ import { NativeModules, Platform } from 'react-native';
 import { requireNativeModule } from 'expo-modules-core';
 import type { InstallSignals } from '../install-classifier';
 import { sdkDebugLog } from '../debug-log';
+import { NATIVE_CALL_LIMIT_MS, withTimeLimit } from '../time-limit';
 
 /**
  * Apple Search Ads attribution data returned from AdServices API (iOS only)
@@ -209,7 +210,8 @@ export const TrackingStartBridge = {
       processStartRead = (async () => {
         if (Platform.OS !== 'ios' || !DatalyrNative) return undefined;
         try {
-          const info: any = await DatalyrNative.getAdvertiserInfo();
+          // A time limit: this answer is kept for the whole launch, and sending waits for it.
+          const info: any = await withTimeLimit(DatalyrNative.getAdvertiserInfo(), NATIVE_CALL_LIMIT_MS, 'Reading the tracking status');
           if (!info) return undefined;
           return info.att_status_at_process_start !== undefined
             ? asAttStatus(info.att_status_at_process_start)

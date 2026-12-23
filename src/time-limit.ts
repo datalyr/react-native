@@ -1,3 +1,9 @@
+/**
+ * Longest a system service (network status, install referrer, advertising id...) may take to
+ * answer. They normally do in well under a second.
+ */
+export const NATIVE_CALL_LIMIT_MS = 10_000;
+
 /** Rejection of withTimeLimit(): the work did not finish in time. */
 export class TimeLimitError extends Error {
   constructor(what: string, ms: number) {

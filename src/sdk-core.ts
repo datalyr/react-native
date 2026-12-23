@@ -52,7 +52,7 @@ import { SKAdNetworkBridge } from './native/SKAdNetworkBridge';
 import { appleSearchAdsIntegration, playInstallReferrerIntegration } from './integrations';
 import { AppleSearchAdsAttribution, AdvertiserInfoBridge, TrackingStartBridge, isNativeModuleAvailable } from './native/DatalyrNativeBridge';
 import { networkStatusManager } from './network-status';
-import { withTimeLimit, TimeLimitError } from './time-limit';
+import { NATIVE_CALL_LIMIT_MS, withTimeLimit, TimeLimitError } from './time-limit';
 import { serialisable } from './serialisable';
 // Provider namespaces the server's webhooks join on `external_ids` (one list shared by
 // both entry points; MUST match the server's person-contract.js).
@@ -192,6 +192,8 @@ export class DatalyrSDKCore {
   private networkStatusUnsubscribe: (() => void) | null = null;
   private cachedAdvertiserInfo: any = null;
   private initializing: boolean = false;
+  // Counts starts and stops: tells an initialize() that is still waiting that it is outdated.
+  private startRun = 0;
   /** Events that arrived before initialize() completed. Flushed once init finishes. */
   private preInitQueue: Array<{ eventName: string; eventData?: EventData; moment?: EventMoment }> = [];
   /**
@@ -263,6 +265,10 @@ export class DatalyrSDKCore {
    * Initialize the SDK with configuration
    */
   async initialize(config: DatalyrConfig): Promise<void> {
+    let run = 0;
+    // destroy() (and an initialize() after it) can come while this one still waits for a slow
+    // system service. It must then stop, not bring the SDK back or send app_install again.
+    const stopped = () => run !== this.startRun;
     try {
       debugLog('Initializing Datalyr SDK...', { workspaceId: config.workspaceId });
 
@@ -275,6 +281,7 @@ export class DatalyrSDKCore {
         return;
       }
       this.initializing = true;
+      run = ++this.startRun;
       setDebugLogging(config.debug === true);
 
       // Validate configuration
@@ -372,6 +379,8 @@ export class DatalyrSDKCore {
         });
       }
 
+      if (stopped()) return;
+
       // It starts below, once events are stored as they are tracked.
       if (this.state.config.enableAutoEvents) {
         this.autoEventsManager = new AutoEventsManager(
@@ -387,7 +396,7 @@ export class DatalyrSDKCore {
       // Set up app state monitoring (also asynchronous)
       setTimeout(() => {
         try {
-          this.setupAppStateMonitoring();
+          if (!stopped()) this.setupAppStateMonitoring();
         } catch (error) {
           errorLog('Error setting up app state monitoring (non-blocking):', error as Error);
         }
@@ -410,16 +419,18 @@ export class DatalyrSDKCore {
       await this.initializePlatformIntegrations(config);
 
       // Cache advertiser info (IDFA/GAID, ATT status) once at init to avoid per-event native bridge calls
-      try {
-        this.cachedAdvertiserInfo = await AdvertiserInfoBridge.getAdvertiserInfo();
-      } catch (error) {
-        errorLog('Failed to cache advertiser info:', error as Error);
-      }
+      const cachedBefore = this.cachedAdvertiserInfo;
+      await this.withinStartup('Reading the advertising id', AdvertiserInfoBridge.getAdvertiserInfo().then((info) => {
+        // Not over a newer answer (ATT prompt) stored while a slow first read ran.
+        if (this.cachedAdvertiserInfo === cachedBefore) this.cachedAdvertiserInfo = info;
+      }));
 
       debugLog('Platform integrations initialized', {
         appleSearchAds: appleSearchAdsIntegration.isAvailable(),
         playInstallReferrer: playInstallReferrerIntegration.isAvailable(),
       });
+
+      if (stopped()) return;
 
       // SDK initialized successfully - set state before tracking install event
       this.state.initialized = true;
@@ -427,6 +438,7 @@ export class DatalyrSDKCore {
       // Not earlier: it removes the stored last session after reporting it, and until here an
       // event is only in memory. An app killed in between would lose that session's end.
       await this.autoEventsManager?.initialize();
+      if (stopped()) return;
 
       // Flush any events that were queued before init completed (e.g. screen tracking)
       if (this.preInitQueue.length > 0) {
@@ -449,6 +461,7 @@ export class DatalyrSDKCore {
       // shouldAttemptDeferredLookup() bounds the retries by the server's match window and
       // an attempt cap.
       await this.runDeferredLookupIfEligible();
+      if (stopped()) return;
 
       // Check for app install (after SDK is marked as initialized)
       if (attributionManager.isExistingUserFirstLaunch()) {
@@ -512,7 +525,7 @@ export class DatalyrSDKCore {
       // Always clear the in-flight flag. `state.initialized` alone gates repeats; leaving
       // `initializing` true on the SUCCESS path (the old bug) permanently bricked the SDK
       // after a destroy()→initialize() cycle. On failure this also re-allows a retry.
-      this.initializing = false;
+      if (!stopped()) this.initializing = false;
     }
   }
 
@@ -1314,7 +1327,7 @@ export class DatalyrSDKCore {
    * Undefined when the module is unavailable or the read fails: never authorized.
    */
   private async liveTrackingStatus(): Promise<number | undefined> {
-    const info = await AdvertiserInfoBridge.getAdvertiserInfo();
+    const info = await withTimeLimit(AdvertiserInfoBridge.getAdvertiserInfo(), NATIVE_CALL_LIMIT_MS, 'Reading the tracking status');
     if (info) this.cachedAdvertiserInfo = info;
     const status = attStatusFrom(info);
     if (status === 3 && !this.idWithheldNoted && (await TrackingStartBridge.statusAtProcessStart()) !== 3) {
@@ -1361,7 +1374,7 @@ export class DatalyrSDKCore {
   /** Re-read IDFA/IDFV/ATT status from the native module into the cache. */
   private async refreshAdvertiserInfo(): Promise<void> {
     try {
-      this.cachedAdvertiserInfo = await AdvertiserInfoBridge.getAdvertiserInfo();
+      this.cachedAdvertiserInfo = await withTimeLimit(AdvertiserInfoBridge.getAdvertiserInfo(), NATIVE_CALL_LIMIT_MS, 'Reading the advertising id');
     } catch (error) {
       errorLog('Failed to refresh advertiser info:', error as Error);
     }
@@ -2498,6 +2511,7 @@ export class DatalyrSDKCore {
       // hits the idempotent guard and the SDK never re-initializes (silent total loss).
       this.state.initialized = false;
       this.initializing = false;
+      this.startRun++;
 
       debugLog('Datalyr SDK destroyed');
 
@@ -2549,19 +2563,32 @@ export class DatalyrSDKCore {
     this.state.sessionId = sessionId;
   }
 
+  /**
+   * Wait for one start-up step, but not for ever: events are only saved once initialize() has
+   * finished, so a system service that never answers would lose them all. A late answer is
+   * still used by the events after it.
+   */
+  private async withinStartup(what: string, step: Promise<void>): Promise<void> {
+    try {
+      await withTimeLimit(step, NATIVE_CALL_LIMIT_MS, what);
+    } catch (error) {
+      errorLog(`${what} failed at start-up; continuing without it:`, error as Error);
+    }
+  }
+
   /** Network monitoring and platform integrations, independent, run in parallel. */
   protected async initializePlatformIntegrations(config: DatalyrConfig): Promise<void> {
     const platformInitPromises: Promise<void>[] = [
       // Network monitoring
-      this.initializeNetworkMonitoring(),
+      this.withinStartup('Reading the network status', this.initializeNetworkMonitoring()),
       // Apple Search Ads (iOS only)
-      appleSearchAdsIntegration.initialize(config.debug),
+      this.withinStartup('Apple Search Ads', appleSearchAdsIntegration.initialize(config.debug)),
       // Google Play Install Referrer (Android only)
-      playInstallReferrerIntegration.initialize(),
+      this.withinStartup('Play install referrer', playInstallReferrerIntegration.initialize()),
       // 9.C.3: register for SKAdNetwork / AdAttributionKit attribution once at init (iOS-only;
       // the bridge no-ops off-iOS and swallows-and-logs any failure). Without this the first
       // SKAN conversion-value update could be dropped for not being registered.
-      SKAdNetworkBridge.registerForAttribution().then(() => undefined),
+      this.withinStartup('SKAdNetwork registration', SKAdNetworkBridge.registerForAttribution().then(() => undefined)),
     ];
 
     // Wait for all platform integrations to complete
