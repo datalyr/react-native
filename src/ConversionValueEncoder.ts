@@ -100,15 +100,19 @@ export class ConversionValueEncoder {
 // upward). Ranks are a sensible default — tune the event→rank order to your LTV model and
 // mirror the final value→meaning mapping into your SKAN dashboard schema.
 export const ConversionTemplates = {
-  // E-commerce. view_item 8 · signup 16 · add_to_cart 24 · begin_checkout 32 ·
+  // E-commerce. view_item 8 · signup/complete_registration/lead 16 · add_to_cart 24 ·
+  // begin_checkout/initiate_checkout 32 ·
   // subscribe 48-55 · purchase 56-63 (+ revenue tier).
   ecommerce: {
     name: 'ecommerce',
     events: {
       view_item: { rank: 1, priority: 10, coarseValue: 'low' as SKANCoarseValue },
       signup: { rank: 2, priority: 20, coarseValue: 'low' as SKANCoarseValue },
+      complete_registration: { rank: 2, priority: 20, coarseValue: 'low' as SKANCoarseValue },
+      lead: { rank: 2, priority: 20, coarseValue: 'low' as SKANCoarseValue },
       add_to_cart: { rank: 3, priority: 30, coarseValue: 'low' as SKANCoarseValue },
       begin_checkout: { rank: 4, priority: 50, coarseValue: 'medium' as SKANCoarseValue },
+      initiate_checkout: { rank: 4, priority: 50, coarseValue: 'medium' as SKANCoarseValue },
       subscribe: { rank: 6, hasRevenue: true, priority: 90, coarseValue: 'high' as SKANCoarseValue, lockWindow: true },
       purchase: { rank: 7, hasRevenue: true, priority: 100, coarseValue: 'high' as SKANCoarseValue, lockWindow: true }
     }
@@ -128,13 +132,16 @@ export const ConversionTemplates = {
     }
   } as ConversionTemplate,
 
-  // Subscription. cancel 8 · signup 16 · payment_method_added 24 · trial_start 32 ·
+  // Subscription. cancel 8 · signup/complete_registration/lead 16 ·
+  // payment_method_added 24 · trial_start 32 ·
   // upgrade 48-55 · subscribe 56-63 (+ revenue tier).
   subscription: {
     name: 'subscription',
     events: {
       cancel: { rank: 1, priority: 20, coarseValue: 'low' as SKANCoarseValue },
       signup: { rank: 2, priority: 30, coarseValue: 'low' as SKANCoarseValue },
+      complete_registration: { rank: 2, priority: 30, coarseValue: 'low' as SKANCoarseValue },
+      lead: { rank: 2, priority: 30, coarseValue: 'low' as SKANCoarseValue },
       payment_method_added: { rank: 3, priority: 50, coarseValue: 'medium' as SKANCoarseValue },
       trial_start: { rank: 4, priority: 70, coarseValue: 'medium' as SKANCoarseValue },
       upgrade: { rank: 6, hasRevenue: true, priority: 90, coarseValue: 'high' as SKANCoarseValue, lockWindow: true },

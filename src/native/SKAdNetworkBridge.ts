@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { requireNativeModule } from 'expo-modules-core';
+import { withTimeLimit } from '../time-limit';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sdkDebugLog } from '../debug-log';
 
@@ -16,6 +17,7 @@ const SKAN_WINDOW_LOCKED_KEY = '@datalyr/skan_window_locked';
 // 0/low postback value; re-sending it on every cold launch would reset any
 // in-window high-water value (same bug the iOS SDK fixed).
 const SKAN_REGISTERED_KEY = '@datalyr/skan_registered';
+const NATIVE_LIMIT_MS = 10_000;
 
 const coarseRank = (coarse: string): number => {
   switch ((coarse || '').toLowerCase()) {
@@ -272,21 +274,22 @@ export class SKAdNetworkBridge {
       }
 
       try {
-        const response = await native.updatePostbackConversionValue(
-          result.fineValue,
-          result.coarseValue,
-          result.lockWindow
+        // A time limit, because later updates and reset() wait for this one.
+        const response = await withTimeLimit(
+          native.updatePostbackConversionValue(result.fineValue, result.coarseValue, result.lockWindow),
+          NATIVE_LIMIT_MS,
+          'Updating the conversion value'
         );
 
-        const isSKAN4 = await SKAdNetworkBridge.isSKAN4Available();
-        if (isSKAN4) {
-          sdkDebugLog(`[Datalyr] SKAN 4.0 postback updated: fineValue=${result.fineValue}, coarseValue=${result.coarseValue}, lockWindow=${result.lockWindow}`);
-        } else {
-          sdkDebugLog(`[Datalyr] SKAN 3.0 fallback: conversionValue=${result.fineValue}`);
-        }
+        sdkDebugLog(`[Datalyr] Conversion value (${response.framework}): fineValue=${result.fineValue}, coarseValue=${result.coarseValue}, lockWindow=${result.lockWindow}`);
 
         if (response.success) {
           await SKAdNetworkBridge.commitHighWater(result);
+          // A value counts as registration. Registering after it, also after a reset(),
+          // would send 0.
+          if (!(await AsyncStorage.getItem(SKAN_REGISTERED_KEY))) {
+            await AsyncStorage.setItem(SKAN_REGISTERED_KEY, 'SKAdNetwork');
+          }
         }
 
         return response.success;
@@ -370,16 +373,30 @@ export class SKAdNetworkBridge {
     }
 
     try {
-      const already = await AsyncStorage.getItem(SKAN_REGISTERED_KEY);
-      if (already) {
-        return { framework: already, registered: true };
-      }
-      const result = await DatalyrSKAdNetwork.registerForAttribution();
-      if (result?.registered) {
-        await AsyncStorage.setItem(SKAN_REGISTERED_KEY, String(result.framework || 'skadnetwork'));
-      }
-      sdkDebugLog(`[Datalyr] Registered for attribution: ${result.framework}`);
-      return result;
+      // Registering sends the value 0. In the same line as the conversion updates, and not
+      // when one was already sent (an app updated from a version without the marker above, or
+      // a start-up whose registration failed): 0 would lower that value.
+      const native = DatalyrSKAdNetwork;
+      const run = this.highWaterChain.then(async () => {
+        const already = await AsyncStorage.getItem(SKAN_REGISTERED_KEY);
+        if (already) {
+          return { framework: already, registered: true };
+        }
+        const state = await this.readConversionState();
+        if (state.fine > 0 || state.coarseRank > 0 || state.locked) {
+          await AsyncStorage.setItem(SKAN_REGISTERED_KEY, 'SKAdNetwork');
+          return { framework: 'SKAdNetwork', registered: true };
+        }
+        // A time limit, because the conversion updates wait for this.
+        const result = await withTimeLimit(native.registerForAttribution(), NATIVE_LIMIT_MS, 'SKAdNetwork registration');
+        if (result?.registered) {
+          await AsyncStorage.setItem(SKAN_REGISTERED_KEY, String(result.framework || 'skadnetwork'));
+        }
+        sdkDebugLog(`[Datalyr] Registered for attribution: ${result.framework}`);
+        return result;
+      });
+      this.highWaterChain = run.catch(() => undefined);
+      return await run;
     } catch (error) {
       console.warn('[Datalyr] Failed to register for attribution:', error);
       return null;
