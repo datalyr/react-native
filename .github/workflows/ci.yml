@@ -77,3 +77,12 @@ jobs:
           node-version: 22
       - name: README install lines resolve without peer conflicts
         run: node scripts/check-install-lines.mjs
+
+  android-compile:
+    # The Java sources, compiled against React Native. No app and no Gradle build.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Android module compiles
+        run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" bash scripts/check-android.sh
