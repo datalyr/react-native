@@ -90,6 +90,19 @@ describe('events survive destroy()', () => {
   });
 });
 
+describe('two re-initialisations in a row', () => {
+  it('an event the first queue had no time to store reaches the third', async () => {
+    const offline = { sendEvent: async () => ({ success: false, status: 0, authPending: true }) };
+    const first = makeQueue(offline);
+    void first.enqueue(payload('purchase', 'purchase'));
+    first.destroy();
+    makeQueue(offline).destroy();
+    makeQueue(offline);
+    await flushMicrotasks();
+    expect(await idsOnDisk()).toEqual(['purchase']);
+  });
+});
+
 describe('events survive start-up', () => {
   it('an event tracked while the backlog is still loading never replaces it on disk', async () => {
     await AsyncStorage.setItem(STORAGE_KEYS.EVENT_QUEUE, JSON.stringify([stored('a'), stored('b')]));
@@ -123,5 +136,85 @@ describe('events survive start-up', () => {
     await flushMicrotasks();
 
     expect(queueWhenRemoved).toEqual(['dead']);
+  });
+});
+
+describe('two queues at the same time', () => {
+  const parked = () => idsOnDisk(STORAGE_KEYS.DEAD_LETTER_QUEUE);
+  const offline = { sendEvent: async () => ({ success: false, status: 0, authPending: true }), avoidTrackingHostFor() {} };
+  /** Storage that takes a moment, as on a phone. */
+  const slowStorage = () => {
+    for (const name of ['getItem', 'setItem', 'removeItem'] as const) {
+      const real = (AsyncStorage as any)[name];
+      jest.spyOn(AsyncStorage, name).mockImplementation(async (...args: any[]) => {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        return real(...args);
+      });
+    }
+  };
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('the new queue takes over what the old one had no time to store', async () => {
+    slowStorage();
+    const old = makeQueue(offline);
+    const tracked = old.enqueue(payload('install', 'app_install'));
+    old.destroy();
+    makeQueue(offline);
+    await tracked;
+    await wait(60);
+    expect(await idsOnDisk()).toEqual(['install']);
+  });
+
+  it('also when the old queue was full', async () => {
+    slowStorage();
+    const old = makeQueue(offline);
+    await wait(20);
+    for (let i = 0; i < config.maxQueueSize; i++) void old.enqueue(payload(`e${i}`));
+    await wait(100);
+    const tracked = old.enqueue(payload('purchase', 'purchase'));
+    old.destroy();
+    makeQueue(offline);
+    await tracked;
+    await wait(100);
+    const everywhere = [...await idsOnDisk(), ...await idsOnDisk(`${STORAGE_KEYS.EVENT_QUEUE}:1`), ...await idsOnDisk(`${STORAGE_KEYS.EVENT_QUEUE}:2`), ...await parked()];
+    expect(new Set(everywhere).size).toBe(config.maxQueueSize + 1);
+  });
+
+  it('the old one parks an event while the new one replays the dead-letter store', async () => {
+    await AsyncStorage.setItem(STORAGE_KEYS.EVENT_QUEUE, JSON.stringify([stored('x', { retryCount: 2 })]));
+    const http = heldClient();
+    const old = makeQueue(http.client);
+    await flushMicrotasks();
+    await AsyncStorage.setItem(STORAGE_KEYS.DEAD_LETTER_QUEUE, JSON.stringify([stored('other')]));
+    const realGet = AsyncStorage.getItem;
+    let release = () => {};
+    let held = false;
+    jest.spyOn(AsyncStorage, 'getItem').mockImplementation(async (key: string) => {
+      const value = await realGet(key);
+      if (key === STORAGE_KEYS.DEAD_LETTER_QUEUE && !held) {
+        held = true;
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return value;
+    });
+    old.destroy();
+    makeQueue(offline);
+    for (let i = 0; i < 4; i++) await flushMicrotasks();
+    http.answer({ success: false, status: 403 });
+    await flushMicrotasks();
+    release();
+    for (let i = 0; i < 4; i++) await flushMicrotasks();
+    // In at least one place; the server ignores a second copy of an event id.
+    expect(new Set([...await idsOnDisk(), ...await parked()])).toEqual(new Set(['other', 'x']));
+  });
+
+  it('a second live queue does not empty the stored backlog', async () => {
+    await AsyncStorage.setItem(STORAGE_KEYS.EVENT_QUEUE, JSON.stringify([stored('a'), stored('b')]));
+    slowStorage();
+    const first = makeQueue(offline);
+    makeQueue(offline);
+    await first.enqueue(payload('new'));
+    await wait(60);
+    expect(await idsOnDisk()).toEqual(expect.arrayContaining(['a', 'b']));
   });
 });

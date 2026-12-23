@@ -43,7 +43,7 @@ import {
   shouldRetryAfterTimeout,
 } from './install-signals';
 import { createHttpClient, HttpClient, utf8ByteLength } from './http-client';
-import { createEventQueue, EventQueue } from './event-queue';
+import { createEventQueue, DEFAULT_MAX_QUEUE_SIZE, EventQueue } from './event-queue';
 import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
 import { journeyManager } from './journey';
 import { AutoEventsManager } from './auto-events';
@@ -229,7 +229,7 @@ export class DatalyrSDKCore {
         retryDelay: 1000,
         batchSize: 10,
         flushInterval: 30000,
-        maxQueueSize: 100,
+        maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
         respectDoNotTrack: true,
         enableAutoEvents: true,
         enableAttribution: true,
@@ -309,7 +309,7 @@ export class DatalyrSDKCore {
 
       // Initialize event queue
       this.eventQueue = new EventQueue(this.httpClient, {
-        maxQueueSize: this.state.config.maxQueueSize || 100,
+        maxQueueSize: this.state.config.maxQueueSize || DEFAULT_MAX_QUEUE_SIZE,
         batchSize: this.state.config.batchSize || 10,
         flushInterval: this.state.config.flushInterval || 30000,
         maxRetryCount: this.state.config.maxRetries || 3,
