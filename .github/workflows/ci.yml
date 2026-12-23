@@ -1,7 +1,7 @@
 name: CI
 
 # Public repo: GitHub-hosted runners are free here, and fork PRs never run on
-# paid (Blacksmith) machines. Fork PRs get a read-only token and no secrets.
+# paid machines. Fork PRs get a read-only token and no secrets.
 on:
   push:
     branches: [main]
@@ -38,12 +38,9 @@ jobs:
         run: npm run build
       - run: npm run lint
       - run: npm test -- --ci
-      # Package tarball for publishing off a laptop: `npm pack` (no prepack
-      # script, so it packs the lib/ built above) plus its sha256. Not for
-      # fork PRs or the weekly schedule.
-      - name: Pack tarball and checksum
+      # What npm would publish, kept with its sha256 (not for fork PRs or the weekly run).
+      - name: Pack
         id: pack
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
@@ -52,16 +49,65 @@ jobs:
           (cd pack-out && sha256sum "$TARBALL" > SHA256SUMS.txt)
           cat pack-out/SHA256SUMS.txt
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: The package holds the right files, works with TypeScript and keeps its public API
+        run: node scripts/check-package.mjs pack-out/*.tgz
       - name: Upload package artifact
-        if: steps.pack.outcome == 'success'
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: datalyr-react-native-${{ steps.pack.outputs.version }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: pack-out/
           retention-days: 7
           if-no-files-found: error
-      # scripts/validate-ios.sh compiles the native module inside a local Expo
-      # app; it stays a manual pre-release step.
+
+  test-node:
+    # The other Node versions that people develop React Native apps with.
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 24]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - run: npm test -- --ci
+
+  app:
+    # A new Expo app on the oldest supported, a middle and the newest Expo SDK (React Native
+    # 0.76, 0.81 and newest). The native builds are in native-build.yml.
+    strategy:
+      fail-fast: false
+      matrix:
+        expo: ['52', '54', latest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - run: npm run build
+      - run: npm pack
+      - run: bash scripts/check-app.sh datalyr-react-native-*.tgz ${{ matrix.expo }}
+
+  security:
+    # Known advisories: any in what apps install, high or critical in the development packages.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm audit --omit=dev
+      - run: npm audit --audit-level=high
 
   install-lines:
     # The README install lines, resolved with npm's strict peer rules against
