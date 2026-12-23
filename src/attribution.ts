@@ -4,6 +4,7 @@ import { Storage, STORAGE_KEYS, debugLog, errorLog, generateUUID, parseQueryStri
 import { classifyInstall, restoredOntoNewInstall, type InstallClassification } from './install-classifier';
 import { InstallSignalsBridge } from './native/DatalyrNativeBridge';
 import { journeyManager } from './journey';
+import { NATIVE_CALL_LIMIT_MS, withTimeLimit } from './time-limit';
 
 /** The first-launch install classification, decided once (1.8.0). */
 export const INSTALL_CLASS_KEY = '@datalyr/install_class';
@@ -370,7 +371,8 @@ export class AttributionManager {
       } catch {
         hint = undefined;
       }
-      const signals = (await InstallSignalsBridge.getInstallSignals()) ?? {};
+      const signals = (await withTimeLimit(InstallSignalsBridge.getInstallSignals(), NATIVE_CALL_LIMIT_MS, 'Reading the install signals')
+        .catch(() => null)) ?? {};
       classification = classifyInstall(signals, {
         platform: Platform.OS,
         hint,
@@ -509,11 +511,13 @@ export class AttributionManager {
    */
   private async handleInitialDeepLink(): Promise<void> {
     try {
-      const initialUrl = await Linking.getInitialURL();
-      if (initialUrl) {
+      const handled = Linking.getInitialURL().then(async (initialUrl) => {
+        if (!initialUrl) return;
         await this.handleDeepLink({ url: initialUrl });
         debugLog('Handled initial deep link:', initialUrl);
-      }
+      });
+      // Start-up goes on without a system that does not answer; a late link is still used.
+      await withTimeLimit(handled, NATIVE_CALL_LIMIT_MS, 'Reading the initial link');
     } catch (error) {
       errorLog('Error handling initial deep link:', error as Error);
     }
