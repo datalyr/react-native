@@ -55,8 +55,10 @@ export class AutoEventsManager {
   private getSessionId?: () => string;
   private getIdentity?: () => Identity;
   private started = false;
+  private destroyed = false;
+  private inBackground = false;
   /** The app's launch, as good as: the SDK reports its first session a little later. */
-  private readonly createdAt = Date.now();
+  private firstStart = Date.now();
 
   constructor(
     trackEvent: TrackEvent,
@@ -99,8 +101,8 @@ export class AutoEventsManager {
         // start within 30 min of the last launch, getOrCreateSessionId() RESUMES the prior
         // context session — emitting session_start there inflated session counts and fired
         // multiple session_starts inside one context session.
-        const canonicalId = this.resolveSessionId();
         const stored = await Storage.getItem<StoredSession>(SESSION_KEY);
+        const canonicalId = this.resolveSessionId(); // not earlier: a reset() changes it
         if (stored && stored.sessionId === canonicalId) {
           // Resume the existing session (no session_start event).
           const { identity: _, ...session } = stored;
@@ -129,16 +131,13 @@ export class AutoEventsManager {
           // the same session, and session counts are unaffected. The only change
           // is that a session which already ended now reports that it ended.
           if (stored) {
-            const recovered = this.currentSession;
             const { identity, ...session } = stored;
-            this.currentSession = session;
             // Reported as its own user when the ids have changed since (a reset() or an
             // account switch before this ran). Else as the current one: it is the same person.
             const changed = identity && identity.anonymousId !== this.getIdentity?.().anonymousId;
-            await this.endSession(changed ? identity : undefined);
-            this.currentSession = recovered;
+            await this.endSession(session, changed ? identity : undefined);
           }
-          await this.startSession(this.createdAt);
+          if (!this.currentSession) await this.startSession(this.firstStart);
         }
       });
 
@@ -169,7 +168,9 @@ export class AutoEventsManager {
   /**
    * Start a new session
    */
-  private async startSession(startTime = Date.now()): Promise<void> {
+  private async startSession(startTime = Date.now(), again = false): Promise<void> {
+    // Its start would not be stored, and the next launch would go on with a session without one.
+    if (this.destroyed) return;
     try {
       // Use the canonical wire session id so session_start/end join to the session's events.
       const sessionId = this.resolveSessionId();
@@ -182,16 +183,15 @@ export class AutoEventsManager {
         events: 0,
       };
 
-      // Save session to storage
-      await this.saveSession();
-
-      // Track session start event
+      // Track session start event. Before the session is stored: after a kill in between, the
+      // next launch sends it again with the same event id.
       await this.trackEvent('session_start', {
         session_id: sessionId,
         timestamp: startTime,
         // The same session never counts twice, e.g. when it goes on after endSession().
-        event_id: `session_start_${sessionId}`,
+        event_id: `session_start_${sessionId}${again ? `_${startTime}` : ''}`,
       }, { sessionId, timestamp: startTime });
+      await this.saveSession();
 
       debugLog('Session started:', sessionId);
 
@@ -200,61 +200,71 @@ export class AutoEventsManager {
     }
   }
 
-  private async saveSession(): Promise<void> {
+  private async saveSession(session = this.currentSession, identity = this.getIdentity?.()): Promise<void> {
+    if (!session) return;
     this.sessionSavedAt = Date.now();
-    if (!this.currentSession) return;
-    const stored: StoredSession = { ...this.currentSession };
-    if (this.getIdentity) stored.identity = { ...this.getIdentity(), userProperties: undefined };
+    const stored: StoredSession = { ...session };
+    if (identity) stored.identity = { ...identity, userProperties: undefined };
     await Storage.setItem(SESSION_KEY, stored);
+  }
+
+  /**
+   * The app has been away for longer than the timeout: the session ended when it was left. An
+   * event before our own "active" event (a link, a push, the app's own handler) must not
+   * continue it, or it would last all the time in between.
+   */
+  isOver(): boolean {
+    return this.inBackground && this.currentSession !== null &&
+      Date.now() - this.currentSession.lastActivity > this.config.sessionTimeoutMs;
   }
 
   /**
    * The user did something. The session is also saved from time to time, so that one ended by
    * an app kill is reported at the next launch with its real length and counts.
    */
-  private recordActivity(): void {
-    if (!this.currentSession) return;
+  private recordActivity(count: 'events' | 'screenViews'): void {
+    const session = this.currentSession;
+    if (!session) return;
+    if (this.isOver()) return;
     const now = Date.now();
-    this.currentSession.lastActivity = now;
+    session[count]++;
+    session.lastActivity = now;
     if (Math.abs(now - this.sessionSavedAt) >= SESSION_SAVE_INTERVAL_MS) void this.saveSession();
   }
 
   /**
-   * End current session, as `identity` when that is not the current user
+   * End a session, as `identity` when that is not the current user
    */
-  private async endSession(identity?: Identity): Promise<void> {
+  private async endSession(session = this.currentSession, identity?: Identity): Promise<void> {
     try {
-      if (!this.currentSession) return;
+      // Destroyed while this had to wait: the next launch reports the stored session.
+      if (!session || this.destroyed) return;
+      if (session === this.currentSession) this.currentSession = null;
 
       // Duration is measured to LAST ACTIVITY, not "now" (the foreground-return moment) —
       // endSession() is reached after the 30-min timeout when the user comes back, so
       // `now` would include the entire background gap (e.g. a 2-min session that resumes
       // the next day reported ~24h). Stamp the session_end timestamp from lastActivity too.
-      const endTime = this.currentSession.lastActivity;
-      const duration = Math.max(0, endTime - this.currentSession.startTime);
+      const { sessionId, lastActivity: endTime, screenViews, events } = session;
+      const duration = Math.max(0, endTime - session.startTime);
 
       // Stored as it is reported: if the app is killed before the removal below, the next
       // launch sends the same event id again and the server ignores it.
-      void this.saveSession();
+      void this.saveSession(session, identity);
 
       // Track session end event
       await this.trackEvent('session_end', {
-        session_id: this.currentSession.sessionId,
+        session_id: sessionId,
         duration_ms: duration,
         duration_seconds: Math.round(duration / 1000),
-        pageviews: this.currentSession.screenViews,
-        events: this.currentSession.events,
+        pageviews: screenViews,
+        events,
         timestamp: endTime,
-        event_id: `session_end_${this.currentSession.sessionId}_${endTime}`,
-      }, { sessionId: this.currentSession.sessionId, timestamp: endTime, identity });
+        event_id: `session_end_${sessionId}_${endTime}`,
+      }, { sessionId, timestamp: endTime, identity });
 
-      debugLog('Session ended:', {
-        sessionId: this.currentSession.sessionId,
-        duration: duration / 1000,
-        screenViews: this.currentSession.screenViews,
-      });
+      debugLog('Session ended:', { sessionId, duration: duration / 1000, screenViews });
 
-      this.currentSession = null;
       await Storage.removeItem(SESSION_KEY);
 
     } catch (error) {
@@ -267,8 +277,10 @@ export class AutoEventsManager {
    */
   async handleAppForeground(): Promise<void> {
     // Before initialize() a new session would be stored over one that is not reported yet.
-    if (!this.config.trackSessions || !this.started) return;
-    await this.inOrder(() => this.resumeOrStartSession());
+    const resumed = this.config.trackSessions && this.started
+      ? this.inOrder(() => this.resumeOrStartSession()) : undefined;
+    this.inBackground = false; // not after waiting: the app may have been left again by then
+    await resumed;
   }
 
   private async resumeOrStartSession(): Promise<void> {
@@ -280,7 +292,8 @@ export class AutoEventsManager {
         if (timeSinceLastActivity > this.config.sessionTimeoutMs || replaced) {
           // Session expired (or the SDK's events already carry another id), end old and start new
           await this.endSession();
-          await this.startSession();
+          // With a sessionTimeoutMs under 30 minutes the id stays, but this is a new session.
+          await this.startSession(undefined, !replaced);
         } else {
           // Resume existing session - just update activity time, don't track event
           this.currentSession.lastActivity = Date.now();
@@ -299,6 +312,9 @@ export class AutoEventsManager {
    * Handle app going to background (optimized - less noise)
    */
   async handleAppBackground(): Promise<void> {
+    const over = this.isOver(); // back for only a moment
+    this.inBackground = true;
+    if (over) return;
     try {
       if (this.currentSession) {
         // Just update last activity time - don't track background event. Saved now: the
@@ -325,10 +341,7 @@ export class AutoEventsManager {
       if (this.lastScreenName === screenName) return;
 
       // Update session counters (no event fired here)
-      if (this.currentSession) {
-        this.currentSession.screenViews++;
-        this.recordActivity();
-      }
+      this.recordActivity('screenViews');
 
       this.lastScreenName = screenName;
       debugLog('Screen view counted:', screenName);
@@ -358,10 +371,7 @@ export class AutoEventsManager {
    */
   async onEvent(eventName: string): Promise<void> {
     try {
-      if (this.currentSession) {
-        this.currentSession.events++;
-        this.recordActivity();
-      }
+      this.recordActivity('events');
     } catch (error) {
       errorLog('Error handling automatic event:', error as Error);
     }
@@ -382,16 +392,17 @@ export class AutoEventsManager {
   }
 
   /**
-   * The user leaves: their session ends as theirs, `rotate` makes the new ids, and the next
-   * user's session starts. One step, so that an "active" event in between cannot continue the
-   * old session under the new ids. Before initialize() only the ids change; initialize() then
-   * reports the stored session as the user it was stored with.
+   * The user leaves, and the SDK changes the ids right after this call: their session ends as
+   * theirs and the next user's starts. Before initialize() there is nothing to do here: it
+   * reports the stored session as the user it was stored with, and starts the new one.
    */
-  async replaceSession(identity: () => Identity, rotate: () => Promise<void>): Promise<void> {
+  async replaceSession(leaving: Identity): Promise<void> {
+    const session = this.currentSession;
+    this.currentSession = null;
+    this.firstStart = Date.now();
     await this.inOrder(async () => {
-      await this.endSession(identity());
-      await rotate();
-      if (this.config.trackSessions && this.started) await this.startSession();
+      await this.endSession(session, leaving);
+      if (this.config.trackSessions && this.started && !this.currentSession) await this.startSession();
     });
   }
 
@@ -412,6 +423,7 @@ export class AutoEventsManager {
       if (this.currentSession) {
         void this.inOrder(() => this.endSession());
       }
+      this.destroyed = true;
       
       debugLog('Auto-events manager destroyed');
 

@@ -221,8 +221,7 @@ export const getOrCreateAnonymousId = async (): Promise<string> => {
  * anonymousId. Without rotation, reset()+identify(userB) links the SAME anon_xxx to
  * BOTH users, and mixes their attribution. Returns the new id (memory-only on failure).
  */
-export const rotateAnonymousId = async (): Promise<string> => {
-  const anonymousId = `anon_${generateUUID()}`;
+export const rotateAnonymousId = async (anonymousId = `anon_${generateUUID()}`): Promise<string> => {
   try {
     await AsyncStorage.setItem(STORAGE_KEYS.ANONYMOUS_ID, anonymousId);
   } catch (error) {
@@ -241,8 +240,7 @@ export const rotateAnonymousId = async (): Promise<string> => {
  * getOrCreateVisitorId's non-JSON AsyncStorage encoding. Returns the new id
  * (memory-only on storage failure).
  */
-export const rotateVisitorId = async (): Promise<string> => {
-  const visitorId = generateUUID();
+export const rotateVisitorId = async (visitorId = generateUUID()): Promise<string> => {
   try {
     await AsyncStorage.setItem(STORAGE_KEYS.VISITOR_ID, visitorId);
   } catch (error) {
@@ -266,6 +264,17 @@ export const clearSession = async (): Promise<void> => {
   } catch (error) {
     console.warn('Failed to clear session:', error);
   }
+};
+
+/** Store a new session id (logout); getOrCreateSessionId() then resumes that session. */
+export const rotateSessionId = async (sessionId = generateSessionId()): Promise<string> => {
+  try {
+    await AsyncStorage.setItem(STORAGE_KEYS.SESSION_ID, sessionId);
+    await AsyncStorage.setItem(STORAGE_KEYS.LAST_SESSION_TIME, Date.now().toString());
+  } catch (error) {
+    console.warn('Failed to rotate session ID:', error);
+  }
+  return sessionId;
 };
 
 /**
