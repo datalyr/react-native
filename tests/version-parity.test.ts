@@ -53,11 +53,7 @@ describe('single source of truth for the SDK version', () => {
     // The guard that actually prevents regression: re-adding a literal
     // anywhere fails here instead of drifting for four releases.
     //
-    // tests/ is scanned too, and that is not paranoia — the first run of this
-    // suite caught `expect(wire.context.version).toBe('1.7.15')` in
-    // e2e-review.test.ts, whose own comment claimed it "tracks package
-    // version". A literal in a test breaks on every single release, in the very
-    // place meant to catch stale versions.
+    // tests/ is scanned too: a literal in a test breaks on every release.
     const offenders: string[] = [];
 
     for (const file of [...tsFilesBelow(srcDir), ...tsFilesBelow(join(repoRoot, 'tests'))]) {

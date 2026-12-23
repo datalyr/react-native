@@ -1,5 +1,5 @@
-// M4: the bare `Datalyr` static facade had no getPlayInstallReferrer(), although the
-// instance and the Expo facade did. W5: getDeferredAttributionData() is deprecated but
+// The bare `Datalyr` static facade had no getPlayInstallReferrer(), although the
+// instance and the Expo facade did. getDeferredAttributionData() is deprecated but
 // must keep working (it always returned null).
 
 import datalyr, { Datalyr } from '../src/datalyr-sdk';

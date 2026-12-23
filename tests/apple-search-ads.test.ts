@@ -1,4 +1,4 @@
-// W14: the Apple Search Ads integration — fetch once at init, cache, degrade to null when
+// The Apple Search Ads integration — fetch once at init, cache, degrade to null when
 // the native module is missing or the lookup fails, and the asa_* fields on events.
 
 /** Load the integration with a fake DatalyrNative module (or none), in a fresh registry. */

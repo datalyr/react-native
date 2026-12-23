@@ -1,4 +1,4 @@
-// W6 — what package.json tells a customer's package manager.
+// What package.json tells a customer's package manager.
 //
 // These tests read package.json and the installed uuid, so a regression in the
 // declarations fails CI instead of failing on a customer's device.
@@ -10,7 +10,7 @@ import { generateUUID } from '../src/utils';
 const repoRoot = resolve(__dirname, '..');
 const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
 
-describe('W6 — uuid', () => {
+describe('uuid', () => {
   test('uuid is declared at ^11.1.1 (clears the production advisory)', () => {
     expect(pkg.dependencies.uuid).toBe('^11.1.1');
     // uuid 11 ships its own types; @types/uuid would shadow nothing and only drift.
@@ -33,7 +33,7 @@ describe('W6 — uuid', () => {
   });
 });
 
-describe('W6 — optional Expo peers', () => {
+describe('optional Expo peers', () => {
   // src/utils-expo.ts imports these three statically (the Expo entry);
   // app.plugin.js requires expo/config-plugins, falling back to
   // @expo/config-plugins.
@@ -77,7 +77,7 @@ describe('W6 — optional Expo peers', () => {
   });
 });
 
-describe('W6 — native modules the app must list itself', () => {
+describe('native modules the app must list itself', () => {
   // React Native CLI autolinking links only packages in the app's own
   // package.json; Expo autolinking did the same before SDK 54. A nested
   // dependency loads its JavaScript without its native code.

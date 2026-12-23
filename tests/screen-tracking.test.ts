@@ -1,4 +1,4 @@
-// W14: automatic screen tracking — the React Navigation listeners (screen-tracking.ts)
+// Automatic screen tracking — the React Navigation listeners (screen-tracking.ts)
 // and the Expo Router hook (expo-router-tracking.ts).
 
 jest.mock('expo-application', () => ({
