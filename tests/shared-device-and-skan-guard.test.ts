@@ -237,10 +237,10 @@ describe('real updatePostbackConversionValue path (native present)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// TR-08: track() refreshes the stored session-activity time (throttled) so a
+// track() refreshes the stored session-activity time (throttled) so a
 // long continuous-foreground stretch doesn't wrongly rotate the session id.
 // ---------------------------------------------------------------------------
-describe('TR-08: touchSession session-activity refresh', () => {
+describe('touchSession session-activity refresh', () => {
   test('an immediate second touch is throttled (does not re-write LAST_SESSION_TIME)', async () => {
     // After ANY touch, lastSessionTouchAt is <60s old, so a second touch moments later is
     // always throttled — proving track() won't hammer AsyncStorage on every event. A sentinel
@@ -253,10 +253,10 @@ describe('TR-08: touchSession session-activity refresh', () => {
 });
 
 // ---------------------------------------------------------------------------
-// TR-20(a): event-name validation is unified across bare + Expo — spaces are
+// Event-name validation is unified across bare + Expo — spaces are
 // normalized to underscores (not silently dropped) and the fleet charset applies.
 // ---------------------------------------------------------------------------
-describe('TR-20 event-name normalization + fleet-charset validation', () => {
+describe('event-name normalization and validation', () => {
   test('spaces normalize to underscores (was: accepted on bare, DROPPED on Expo)', () => {
     expect(normalizeEventName('Order Completed')).toBe('Order_Completed');
     expect(validateEventName(normalizeEventName('Order Completed'))).toBe(true);
@@ -290,12 +290,12 @@ describe('TR-20 event-name normalization + fleet-charset validation', () => {
 });
 
 // ---------------------------------------------------------------------------
-// TR-20(c) / A3-14c: e-commerce property builders are a SINGLE shared module
+// E-commerce property builders are a SINGLE shared module
 // imported by BOTH bare + Expo, so the two entry points emit one shape. Each
 // builder emits the canonical Meta key AND the legacy alias (emit-both, like
 // the web SDK's utm_*) so dashboards keyed on either spelling work.
 // ---------------------------------------------------------------------------
-describe('TR-20c shared e-commerce property builders (bare/Expo parity)', () => {
+describe('shared e-commerce property builders (bare/Expo parity)', () => {
   test('addToCart emits content_id/content_name (canonical) + product_id/product_name (alias)', () => {
     const p = ecom.addToCartProperties(19.99, 'USD', 'SKU1', 'Widget');
     expect(p).toMatchObject({

@@ -1,4 +1,4 @@
-// W3: `debug: true` must turn on the SDK's debug logs (debugLog used to print only under
+// `debug: true` must turn on the SDK's debug logs (debugLog used to print only under
 // __DEV__, so the option did nothing in a release build), and SKAdNetwork success
 // messages and native-bridge lookup failures must stay quiet unless debug logging is on.
 // jest-setup sets __DEV__ = false, i.e. a release build.
