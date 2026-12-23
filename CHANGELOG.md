@@ -5,6 +5,36 @@ All notable changes to the DATALYR React Native SDK will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.0] - 2026-12-23
+
+Minor version. No public function changed or went away. Read the upgrade notes below.
+
+### Fixed
+- Events that wait to be sent are no longer lost on `destroy()` or when the SDK is initialized again.
+- Sending no longer stops after the phone's clock was set back, after an answer that never ends, or on a network that blocks the phone's internet check.
+- A property that cannot be sent (a circular object, a BigInt, a getter that throws) is left out. The event is sent, and `identify()` still identifies the user.
+- `initialize()` no longer waits without end for a system service. Each gets 10 seconds.
+- Android: the app no longer crashes when the Play Store connection is lost while the install referrer is read.
+- Bare React Native: events carry the real app version, build, app id, device model and carrier. They were placeholders, also with `react-native-device-info` installed.
+- `session_end` reports the real length and counts after the app was closed, with the id and time of the session that ended.
+- `reset()` and an account switch change the user, the ids and the session at one moment, also when they are not awaited or happen during start-up.
+- `identify()` or `track()` right after `reset()` belongs to the next user, whether or not the app waits for `reset()`.
+- An event just before the app is active again after a long time (a link, a push) no longer continues the old session.
+- iOS: SKAdNetwork registration no longer sets a conversion value back to 0. `trackInitiateCheckout()`, `trackCompleteRegistration()` and `trackLead()` set a conversion value.
+- `@datalyr/react-native/expo` can be imported with Expo SDK 52 and with React Native before 0.79.
+- TypeScript uses the package's type declarations, not its source. Expo apps no longer see a warning about `react-native-device-info`.
+
+### Changed
+- `maxQueueSize` is 1,000 by default (was 100). When the queue is full, ordinary events make room before installs, revenue events, `$identify` and `$alias`.
+- The queue is stored in pages, at most 2 MB in all. Events stored by an older version are loaded. An older version reads only the first 50 after a downgrade.
+- `reset()` and an account switch end the session and start a new one.
+- User properties over 110,000 bytes are not used.
+- The iOS privacy manifest also declares "Name", which `identify()` sends when you pass one. Check your App Store privacy answers if you do.
+
+### Upgrade notes
+- Session length averages and reports by app version change after the update, because both now hold real values.
+- iOS apps with a `skadTemplate`: check the conversion values 16 and 32 in your ad network's settings.
+
 ## [1.10.0] - 2026-12-16
 
 Minor version. Every new option is off by default: with no config change the SDK behaves as 1.9.0.
