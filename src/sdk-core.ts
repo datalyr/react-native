@@ -46,7 +46,7 @@ import { createHttpClient, HttpClient, utf8ByteLength } from './http-client';
 import { createEventQueue, DEFAULT_MAX_QUEUE_SIZE, EventQueue } from './event-queue';
 import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
 import { journeyManager } from './journey';
-import { AutoEventsManager } from './auto-events';
+import { AutoEventsManager, EventMoment, Identity } from './auto-events';
 import { ConversionValueEncoder, ConversionTemplates } from './ConversionValueEncoder';
 import { SKAdNetworkBridge } from './native/SKAdNetworkBridge';
 import { appleSearchAdsIntegration, playInstallReferrerIntegration } from './integrations';
@@ -193,7 +193,7 @@ export class DatalyrSDKCore {
   private cachedAdvertiserInfo: any = null;
   private initializing: boolean = false;
   /** Events that arrived before initialize() completed. Flushed once init finishes. */
-  private preInitQueue: Array<{ eventName: string; eventData?: EventData }> = [];
+  private preInitQueue: Array<{ eventName: string; eventData?: EventData; moment?: EventMoment }> = [];
   /**
    * The current user id is the app's provisional (pre-login) id, not a signed-in
    * account. Persisted (STORAGE_KEYS.USER_ID_PROVISIONAL) with the user id.
@@ -372,24 +372,16 @@ export class DatalyrSDKCore {
         });
       }
 
-      // Initialize auto-events manager (asynchronously to avoid blocking)
+      // It starts below, once events are stored as they are tracked.
       if (this.state.config.enableAutoEvents) {
         this.autoEventsManager = new AutoEventsManager(
-          this.track.bind(this),
+          (eventName, eventData, moment) => this.trackAt(eventName, eventData, moment),
           this.state.config.autoEventConfig,
           // Canonical session id getter — unifies session_start/end's session_id with the
           // wire context.session_id (state.sessionId).
-          () => this.state.sessionId
+          () => this.state.sessionId,
+          () => this.identity()
         );
-
-        // Initialize auto-events asynchronously to prevent blocking
-        setTimeout(async () => {
-          try {
-            await this.autoEventsManager?.initialize();
-          } catch (error) {
-            errorLog('Error initializing auto-events (non-blocking):', error as Error);
-          }
-        }, 100); // Small delay to ensure main thread isn't blocked
       }
 
       // Set up app state monitoring (also asynchronous)
@@ -432,13 +424,17 @@ export class DatalyrSDKCore {
       // SDK initialized successfully - set state before tracking install event
       this.state.initialized = true;
 
+      // Not earlier: it removes the stored last session after reporting it, and until here an
+      // event is only in memory. An app killed in between would lose that session's end.
+      await this.autoEventsManager?.initialize();
+
       // Flush any events that were queued before init completed (e.g. screen tracking)
       if (this.preInitQueue.length > 0) {
         debugLog(`Flushing ${this.preInitQueue.length} pre-init event(s)`);
         const queued = [...this.preInitQueue];
         this.preInitQueue = [];
-        for (const { eventName, eventData } of queued) {
-          await this.track(eventName, eventData);
+        for (const { eventName, eventData, moment } of queued) {
+          await this.trackAt(eventName, eventData, moment);
         }
       }
 
@@ -524,12 +520,18 @@ export class DatalyrSDKCore {
    * Track a custom event
    */
   async track(eventName: string, eventData?: EventData): Promise<void> {
+    await this.trackAt(eventName, eventData);
+  }
+
+  /** track(), for an event that belongs to an earlier session and time (session_end). */
+  private async trackAt(eventName: string, eventData?: EventData, moment?: EventMoment): Promise<void> {
     try {
       if (!this.state.initialized) {
         // Queue events that arrive before init completes instead of dropping them
         if (this.preInitQueue.length < DatalyrSDKCore.PRE_INIT_QUEUE_MAX) {
           debugLog(`Queuing pre-init event: ${eventName}`);
-          this.preInitQueue.push({ eventName, eventData });
+          // With the time it happened: start-up can take seconds.
+          this.preInitQueue.push({ eventName, eventData, moment: moment ?? { timestamp: Date.now() } });
         } else {
           errorLog('Pre-init event queue full, dropping event:', eventName as unknown as Error);
         }
@@ -562,7 +564,7 @@ export class DatalyrSDKCore {
 
       debugLog(`Tracking event: ${name}`, eventData);
 
-      const payload = await this.createEventPayload(name, eventData);
+      const payload = await this.createEventPayload(name, eventData, moment);
       await this.eventQueue.enqueue(payload);
 
       // refresh the STORAGE session-activity time on real event activity (throttled to
@@ -1454,17 +1456,25 @@ export class DatalyrSDKCore {
     try {
       debugLog('Resetting user data');
 
-      // Pre-init events do not have an identity snapshot yet; they are materialized only
-      // when initialize() replays them. Drop the previous user's buffered events so an
-      // identify(A) -> identify(B) switch during startup cannot replay A on B's new IDs.
-      if (!this.state.initialized) {
-        this.preInitQueue = [];
-      }
-
-      // Clear user data
+      // In memory first, before anything is waited for: an identify() or track() right after
+      // reset() belongs to the next user, whether or not the app awaits reset().
+      const leaving = this.identity();
       this.state.currentUserId = undefined;
       this.currentUserProvisional = false;
       this.state.userProperties = {};
+
+      // Events that wait for the end of a slow start stay the leaving user's. Before the ids
+      // are loaded they cannot be told apart, so they are dropped: identify(A) ->
+      // identify(B) must not replay A on B's ids.
+      if (!this.state.initialized) {
+        const { sessionId } = this.state;
+        this.preInitQueue = leaving.anonymousId
+          ? this.preInitQueue.map((event) => ({
+              ...event,
+              moment: { sessionId, timestamp: Date.now(), ...event.moment, identity: event.moment?.identity ?? leaving },
+            }))
+          : [];
+      }
 
       // Remove from storage
       await this.u.Storage.removeItem(this.u.STORAGE_KEYS.USER_ID);
@@ -1474,33 +1484,45 @@ export class DatalyrSDKCore {
       // account switch always re-emits (the new identity must relink).
       await this.u.Storage.removeItem(this.u.STORAGE_KEYS.LAST_IDENTITY_HASH);
 
-      // wipe the previous user's attribution + journey BEFORE rotating ids. fbclid/
-      // gclid/fbc/utm/lyr are spread into EVERY event via createEventPayload (feeding Meta
-      // CAPI), and the journey is per-identity. Clearing FIRST means a track() that
-      // interleaves reset can only ever see old-id+old-attr (pre-reset) or new-id+cleared
-      // (post-rotation), NEVER new-id+old-attr (the new user credited to the old user's ad
-      // click). Preserves the install marker (wiping it would re-run install tracking + the
-      // deferred IP lookup next launch and re-import A's web attribution).
-      await attributionManager.clearAttributionForReset();
-      await journeyManager.clearJourney();
+      const rotate = async () => {
+        // wipe the previous user's attribution + journey BEFORE rotating ids. fbclid/
+        // gclid/fbc/utm/lyr are spread into EVERY event via createEventPayload (feeding Meta
+        // CAPI), and the journey is per-identity. Clearing FIRST means a track() that
+        // interleaves reset can only ever see old-id+old-attr (pre-reset) or new-id+cleared
+        // (post-rotation), NEVER new-id+old-attr (the new user credited to the old user's ad
+        // click). Preserves the install marker (wiping it would re-run install tracking + the
+        // deferred IP lookup next launch and re-import A's web attribution).
+        await attributionManager.clearAttributionForReset();
+        await journeyManager.clearJourney();
 
-      // Rotate the anonymous ID so the next user is NOT linked to this user's anon id
-      // (otherwise logout→login on one device merges both users in the identity graph and
-      // the Meta CAPI bridge leaks click-ids/PII between them).
-      this.state.anonymousId = await this.u.rotateAnonymousId();
+        // Rotate the anonymous ID so the next user is NOT linked to this user's anon id
+        // (otherwise logout→login on one device merges both users in the identity graph and
+        // the Meta CAPI bridge leaks click-ids/PII between them).
+        this.state.anonymousId = await this.u.rotateAnonymousId();
 
-      // 9.C.1: rotate the visitor ID too — it rides every event payload and is what the
-      // attribution read-path resolves through, so keeping it stitches the next user's
-      // events to this user's device history. (iOS reset() regenerates visitorId
-      // alongside anonymousId.)
-      this.state.visitorId = await this.u.rotateVisitorId();
+        // 9.C.1: rotate the visitor ID too — it rides every event payload and is what the
+        // attribution read-path resolves through, so keeping it stitches the next user's
+        // events to this user's device history. (iOS reset() regenerates visitorId
+        // alongside anonymousId.)
+        this.state.visitorId = await this.u.rotateVisitorId();
 
-      // Force a genuinely new session. getOrCreateSessionId() resumes any session <30min
-      // old (always true at logout), so clear the stored session first — otherwise the next
-      // user's events would share the previous user's session id. auto-events reads the id via
-      // its getSessionId callback, so it picks up the rotation automatically.
-      await this.u.clearSession();
-      this.state.sessionId = await this.u.getOrCreateSessionId();
+        // Force a genuinely new session. getOrCreateSessionId() resumes any session <30min
+        // old (always true at logout), so clear the stored session first — otherwise the next
+        // user's events would share the previous user's session id. auto-events reads the id via
+        // its getSessionId callback, so it picks up the rotation automatically.
+        await this.u.clearSession();
+        this.state.sessionId = await this.u.getOrCreateSessionId();
+      };
+
+      // The session of the user who leaves ends as theirs; the next user gets their own.
+      if (this.autoEventsManager) {
+        await this.autoEventsManager.replaceSession(
+          () => ({ ...leaving, anonymousId: this.state.anonymousId, visitorId: this.state.visitorId }),
+          rotate
+        );
+      } else {
+        await rotate();
+      }
 
       // 9.C.1: drop the once-per-install web-attribution-checked marker. It dedupes the
       // identify(email) lookup against attribution we just wiped; leaving it would
@@ -2105,13 +2127,28 @@ export class DatalyrSDKCore {
 
   // MARK: - Private Methods
 
+  /** The current user, for an event tracked now. */
+  private identity(): Identity {
+    return {
+      anonymousId: this.state.anonymousId,
+      visitorId: this.state.visitorId,
+      userId: this.state.currentUserId,
+      provisional: this.currentUserProvisional,
+      userProperties: this.state.userProperties,
+    };
+  }
+
   /**
    * Create an event payload with all required data
    */
-  private async createEventPayload(eventName: string, eventData?: EventData): Promise<EventPayload> {
+  private async createEventPayload(eventName: string, eventData?: EventData, moment?: EventMoment): Promise<EventPayload> {
+    const timestamp = moment?.timestamp ?? Date.now();
+    // Read before the first wait: a reset() or identify() right after this event is not its own.
+    const identity = moment?.identity ?? this.identity();
+    const sessionId = moment?.sessionId ?? this.state.sessionId;
+    const attributionData = attributionManager.getAttributionData();
     const deviceInfo = await this.u.getDeviceInfo();
     const deviceContext = await this.u.createDeviceContext();
-    const attributionData = attributionManager.getAttributionData();
 
     // Get Apple Search Ads attribution if available
     const asaAttribution = appleSearchAdsIntegration.getAttributionData();
@@ -2148,9 +2185,9 @@ export class DatalyrSDKCore {
 
     const payload: EventPayload = {
       workspaceId: this.state.config.workspaceId || 'mobile_sdk',
-      visitorId: this.state.visitorId,
-      anonymousId: this.state.anonymousId,  // Include persistent anonymous ID
-      sessionId: this.state.sessionId,
+      visitorId: identity.visitorId,
+      anonymousId: identity.anonymousId,  // Include persistent anonymous ID
+      sessionId,
       eventId: callerEventId ?? this.u.generateUUID(),
       eventName,
       eventData: {
@@ -2159,7 +2196,7 @@ export class DatalyrSDKCore {
         // attribution was spread after eventData, silently clobbering caller-passed fields
         // like track('purchase', { utm_source: 'push' }).
         // Include anonymous_id in event data for attribution
-        anonymous_id: this.state.anonymousId,
+        anonymous_id: identity.anonymousId,
         // Auto-captured mobile data
         platform: this.platformName(),
         os_version: deviceInfo.osVersion,
@@ -2209,11 +2246,11 @@ export class DatalyrSDKCore {
         // cleanedEventData is eventData minus a consumed event_id (now the wire eventId).
         ...cleanedEventData,
         // Always SDK-stamped (not caller-overridable).
-        timestamp: Date.now(),
+        timestamp,
       },
       deviceContext,
       source: 'mobile_app',
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(timestamp).toISOString(),
     };
 
     // $alias/$identify carry their OWN userId in eventData (the NEW id). alias() fires
@@ -2221,10 +2258,10 @@ export class DatalyrSDKCore {
     // persisted id here — overwriting eventData.userId with it would write the
     // visitor_user_links row to the WRONG user (ingest reads ed.userId, camelCase). Only
     // fill userId from currentUserId when the event didn't already provide one.
-    if (this.state.currentUserId) {
-      payload.userId = this.state.currentUserId;
+    if (identity.userId) {
+      payload.userId = identity.userId;
       if (payload.eventData && !('userId' in payload.eventData)) {
-        payload.eventData.userId = this.state.currentUserId;
+        payload.eventData.userId = identity.userId;
       }
     }
 
@@ -2232,8 +2269,8 @@ export class DatalyrSDKCore {
     // constructor default); the replayed $alias would ship empty previousId and the server
     // link builder requires it truthy (`if (previousId && userId ...)`). Resolve it at
     // payload-creation time (post-init, so visitorId is populated).
-    if (eventName === '$alias' && payload.eventData && !payload.eventData.previousId && (this.state.currentUserId || this.state.anonymousId)) {
-      payload.eventData.previousId = this.state.currentUserId || this.state.anonymousId;
+    if (eventName === '$alias' && payload.eventData && !payload.eventData.previousId && (identity.userId || identity.anonymousId)) {
+      payload.eventData.previousId = identity.userId || identity.anonymousId;
     }
 
     // Provisional (pre-login) user id: mark every event that carries it, so the server
@@ -2241,9 +2278,9 @@ export class DatalyrSDKCore {
     // event's own userId, so a $alias naming a different id is not marked.
     // SDK-owned: a caller-set value is removed.
     if (payload.eventData) {
-      const markCurrentUser = this.currentUserProvisional &&
-        !!this.state.currentUserId &&
-        payload.eventData.userId === this.state.currentUserId;
+      const markCurrentUser = !!identity.provisional &&
+        !!identity.userId &&
+        payload.eventData.userId === identity.userId;
       const markedBySdk = !!eventData && this.provisionalIdentifyPayloads.has(eventData);
       if (markCurrentUser || markedBySdk) {
         payload.eventData[PROVISIONAL_MARKER] = true;
@@ -2252,8 +2289,8 @@ export class DatalyrSDKCore {
       }
     }
 
-    if (Object.keys(this.state.userProperties).length > 0) {
-      payload.userProperties = this.state.userProperties;
+    if (identity.userProperties && Object.keys(identity.userProperties).length > 0) {
+      payload.userProperties = identity.userProperties;
     }
 
     // Final tracking gate for app-user ids (AppLovin `alart`) from any source: same cached
