@@ -27,11 +27,11 @@ Use the option that matches your app.
 
 ```bash
 npx install-expo-modules@latest
-npx expo install @datalyr/react-native expo-modules-core @react-native-async-storage/async-storage react-native-get-random-values
+npx expo install @datalyr/react-native expo-modules-core @react-native-async-storage/async-storage react-native-get-random-values react-native-device-info @react-native-community/netinfo
 cd ios && pod install
 ```
 
-The SDK is built on Expo Modules. `install-expo-modules` adds the Expo SDK that matches your React Native version; run it first, so that `npx expo install` then picks versions for that Expo SDK. Do not use a plain `npm install` for these packages: it takes the newest `expo-modules-core`, which does not match an older Expo SDK, and `pod install` fails. AsyncStorage and `react-native-get-random-values` are native modules: React Native links only the packages your app lists, so install them in your app.
+The SDK is built on Expo Modules. `install-expo-modules` adds the Expo SDK that matches your React Native version; run it first, so that `npx expo install` then picks versions for that Expo SDK. Do not use a plain `npm install` for these packages: it takes the newest `expo-modules-core`, which does not match an older Expo SDK, and `pod install` fails. AsyncStorage and `react-native-get-random-values` are native modules: React Native links only the packages your app lists, so install them in your app. `react-native-device-info` gives events the device model and your app's version, and `@react-native-community/netinfo` lets the SDK send again as soon as the phone is back online. The SDK works without these two, but with less detail.
 
 On Expo SDK 53 or 54 (React Native 0.78 to 0.81), check that `AppDelegate.swift` calls `bindReactNativeFactory(factory)` after `reactNativeFactory = factory`. `install-expo-modules` does not add it, and without it the app crashes at start (`Missing factory in ExpoAppDelegate`). See Expo's [manual installation steps](https://docs.expo.dev/bare/installing-expo-modules/).
 
@@ -72,7 +72,7 @@ import { Datalyr } from '@datalyr/react-native';
 
 await Datalyr.initialize({ apiKey: 'dk_your_api_key' });
 
-// Installs, app updates and sessions are tracked for you.
+// Installs and sessions are tracked for you.
 
 // Track an action
 await Datalyr.track('signup_started', { plan: 'pro' });

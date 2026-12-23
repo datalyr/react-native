@@ -1,0 +1,5 @@
+{
+  "main": "../lib/expo.js",
+  "react-native": "../src/expo.ts",
+  "types": "../lib/expo.d.ts"
+}
