@@ -1,6 +1,5 @@
 package com.datalyr.reactnative;
 
-import android.os.RemoteException;
 import android.util.Log;
 
 import com.facebook.react.bridge.Arguments;
@@ -34,7 +33,6 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
     private static final String MODULE_NAME = "DatalyrPlayInstallReferrer";
 
     private final ReactApplicationContext reactContext;
-    private InstallReferrerClient referrerClient;
 
     public DatalyrPlayInstallReferrerModule(ReactApplicationContext context) {
         super(context);
@@ -77,7 +75,9 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
         // a Promise may only be settled once. Guard every resolve through `settled`.
         final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
         try {
-            referrerClient = InstallReferrerClient.newBuilder(reactContext.getApplicationContext()).build();
+            // One client per call: a second call must not swap the client under the first
+            // call's listener.
+            final InstallReferrerClient referrerClient = InstallReferrerClient.newBuilder(reactContext.getApplicationContext()).build();
 
             referrerClient.startConnection(new InstallReferrerStateListener() {
                 @Override
@@ -88,30 +88,33 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
                                 ReferrerDetails details = referrerClient.getInstallReferrer();
                                 WritableMap result = parseReferrerDetails(details);
                                 if (settled.compareAndSet(false, true)) promise.resolve(result);
-                            } catch (RemoteException e) {
+                            } catch (Exception e) {
+                                // Not only RemoteException: the client throws IllegalStateException
+                                // when the connection was lost in the meantime, and this runs on
+                                // the main thread, where that would crash the app.
                                 Log.e(TAG, "Failed to get install referrer", e);
                                 if (settled.compareAndSet(false, true)) promise.resolve(null);
                             } finally {
-                                referrerClient.endConnection();
+                                endConnection(referrerClient);
                             }
                             break;
 
                         case InstallReferrerClient.InstallReferrerResponse.FEATURE_NOT_SUPPORTED:
                             Log.d(TAG, "Install referrer not supported on this device");
                             if (settled.compareAndSet(false, true)) promise.resolve(null);
-                            referrerClient.endConnection();
+                            endConnection(referrerClient);
                             break;
 
                         case InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE:
                             Log.d(TAG, "Install referrer service unavailable");
                             if (settled.compareAndSet(false, true)) promise.resolve(null);
-                            referrerClient.endConnection();
+                            endConnection(referrerClient);
                             break;
 
                         default:
                             Log.d(TAG, "Install referrer unknown response: " + responseCode);
                             if (settled.compareAndSet(false, true)) promise.resolve(null);
-                            referrerClient.endConnection();
+                            endConnection(referrerClient);
                             break;
                     }
                 }
@@ -126,6 +129,15 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
         } catch (Throwable e) {
             Log.e(TAG, "Failed to start install referrer client", e);
             if (settled.compareAndSet(false, true)) promise.resolve(null);
+        }
+    }
+
+    /** Close the connection; closing one that is already gone must not crash the app. */
+    private static void endConnection(InstallReferrerClient client) {
+        try {
+            client.endConnection();
+        } catch (Exception e) {
+            Log.d(TAG, "Install referrer connection was already closed");
         }
     }
 
