@@ -34,11 +34,6 @@ declare module 'react-native-device-info' {
   export default DeviceInfo;
 }
 
-declare module 'react-native-idfa' {
-  export function getIDFA(): Promise<string>;
-  export function getAdvertisingId(): Promise<string>;
-}
-
 declare module 'react-native-get-random-values' {
   // This module is imported for side effects only
 }

@@ -4,8 +4,11 @@
 # Uses any Expo app as a test harness.
 #
 # Usage:
-#   ./scripts/validate-ios.sh                          # uses default test app
-#   ./scripts/validate-ios.sh /path/to/expo-app        # uses custom test app
+#   ./scripts/validate-ios.sh /path/to/expo-app
+#
+# It creates the app's ios folder, and removes it and its changes to package.json
+# at the end. It stops if the app has an ios or android folder or changes that are
+# not committed.
 #
 # Run this BEFORE publishing to npm to catch Swift compile errors.
 
@@ -21,6 +24,22 @@ TEST_APP="${1:-}"
 if [ -z "$TEST_APP" ] || [ ! -d "$TEST_APP" ]; then
   echo "Error: Test app not found at $TEST_APP"
   echo "Usage: $0 /path/to/expo-app"
+  exit 1
+fi
+
+for folder in ios android; do
+  if [ -e "$TEST_APP/$folder" ]; then
+    echo "Error: $TEST_APP/$folder exists, and this script would delete it. Use an app without native folders."
+    exit 1
+  fi
+done
+
+if ! CHANGES=$(git -C "$TEST_APP" status --porcelain -- package.json package-lock.json 2>/dev/null); then
+  echo "Error: $TEST_APP is not in a git repository, so its package.json could not be restored."
+  exit 1
+fi
+if [ -n "$CHANGES" ]; then
+  echo "Error: package.json or package-lock.json in $TEST_APP has changes that are not committed."
   exit 1
 fi
 

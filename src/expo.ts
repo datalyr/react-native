@@ -108,7 +108,6 @@ let _usePathname: (() => string) | null = null;
 function getUsePathname(): () => string {
   if (!_usePathname) {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
       _usePathname = (require('expo-router') as { usePathname: () => string }).usePathname;
     } catch {
       throw new Error('[Datalyr] useDatalyrScreenTracking needs expo-router. Install it, or call datalyr.screen() yourself.');

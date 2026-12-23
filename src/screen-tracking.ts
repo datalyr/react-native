@@ -187,7 +187,6 @@ export function datalyrScreenTracking(
 
   const getSdk = () => {
     if (!sdk) {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
       sdk = (require('./datalyr-sdk') as { default: typeof sdk }).default;
     }
     return sdk!;

@@ -140,7 +140,6 @@ export class AutoEventsManager {
           }
           await this.startSession(this.createdAt);
         }
-        this.setupSessionMonitoring();
       });
 
       // Auto events: session_start, session_end only
@@ -264,19 +263,6 @@ export class AutoEventsManager {
   }
 
   /**
-   * Setup session monitoring (app state changes).
-   * The SDK's AppState listener calls handleAppForeground / handleAppBackground.
-   */
-  private setupSessionMonitoring(): void {
-    try {
-      debugLog('Session monitoring set up (requires React Native AppState)');
-
-    } catch (error) {
-      errorLog('Error setting up session monitoring:', error as Error);
-    }
-  }
-
-  /**
    * Handle app coming to foreground (optimized - less noise)
    */
   async handleAppForeground(): Promise<void> {
@@ -366,9 +352,6 @@ export class AutoEventsManager {
     };
   }
 
-  /**
-   * Track app launch performance
-   */
   /**
    * Track custom automatic event (called by SDK)
    * Updates session counters for activity tracking
