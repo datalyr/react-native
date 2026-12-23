@@ -23,7 +23,7 @@
  * it stays derived. Hardcoding a version there would make it a third drift site
  * and fail that test.
  */
-export const SDK_VERSION = '1.10.0';
+export const SDK_VERSION = '1.11.0';
 
 /**
  * Library identifier sent as `context.library`. Server-side platform detection

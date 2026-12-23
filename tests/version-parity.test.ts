@@ -64,7 +64,9 @@ describe('single source of truth for the SDK version', () => {
       if (file.endsWith(`${join('src', 'version.ts')}`)) continue;
       const lines = readFileSync(file, 'utf8').split('\n');
       lines.forEach((line, i) => {
-        if (!line.includes(SDK_VERSION)) return;
+        // A range (^1.11.0, ~1.11.0) is another package's version, never ours.
+        const ours = new RegExp(`(?<![\\^~\\d.])${SDK_VERSION.replace(/\./g, '\\.')}(?!\\d)`);
+        if (!ours.test(line)) return;
         // Comments legitimately cite version numbers when explaining history.
         const trimmed = line.trim();
         if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
