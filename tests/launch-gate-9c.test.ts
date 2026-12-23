@@ -1,6 +1,7 @@
 // Runtime tests for the v2 launch-gate RN fixes 9.C.1 (reset() cross-user attribution /
 // SKAN bleed) and 9.C.2 (persisted monotonic SKAN high-water guard). Exercises the REAL
 // SDK source under node with RN native modules mocked (see jest.config.js).
+import { flushAll } from './fixtures/flush-all';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SKAdNetworkBridge } from '../src/native/SKAdNetworkBridge';
 import { attributionManager } from '../src/attribution';
@@ -155,7 +156,7 @@ describe('9.C.1 reset() cross-user bleed', () => {
     await sdk.identify('user_A');
     await attributionManager.setAttributionData({ fbclid: 'FB_A', utm_source: 'facebook' });
     await sdk.track('a_event');
-    await sdk.flush();
+    await flushAll(sdk);
     const aBody = sentBodies.find((b) => b?.event === 'a_event');
     expect(aBody.properties.fbclid).toBe('FB_A'); // pre-reset events DO carry it
     const aVisitor = sdk.getStatus().visitorId;
@@ -163,7 +164,7 @@ describe('9.C.1 reset() cross-user bleed', () => {
     await sdk.reset();
     await sdk.identify('user_B');
     await sdk.track('b_event');
-    await sdk.flush();
+    await flushAll(sdk);
 
     const bBody = sentBodies.find((b) => b?.event === 'b_event');
     expect(bBody).toBeTruthy();

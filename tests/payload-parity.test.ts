@@ -25,6 +25,7 @@
 // EXPECTED_DRIFT lists every difference between the builds, exactly; each is intended
 // and explained there. A new difference, or a listed one that disappears, fails.
 
+import { flushAll } from './fixtures/flush-all';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -175,7 +176,7 @@ async function settle(sdk: any, requests: Captured[]): Promise<void> {
   let last = -1;
   let stable = 0;
   for (let i = 0; i < 300 && stable < 5; i++) {
-    await sdk.flush();
+    await flushAll(sdk);
     await new Promise((resolve) => setImmediate(resolve));
     if (requests.length === last) {
       stable++;

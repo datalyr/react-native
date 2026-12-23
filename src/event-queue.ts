@@ -54,6 +54,7 @@ export class EventQueue {
   private loading: Promise<void>;
   // Temporary-failure backoff: no send before this time; how many failures in a row.
   private retryNotBefore: number = 0;
+  private backoffStartedAt: number = 0;
   private consecutiveTransientFailures: number = 0;
   // Serialises updates of the persisted drop counter.
   private dropCountWrite: Promise<void> = Promise.resolve();
@@ -275,9 +276,10 @@ export class EventQueue {
     if (this.destroyed || this.isProcessing || this.queue.length === 0) {
       return;
     }
-    if (Date.now() < this.retryNotBefore) {
+    const pausedFor = this.backoffRemainingMs();
+    if (pausedFor > 0) {
       // Backing off after a temporary failure (or the server's Retry-After).
-      debugLog(`Send paused for ${this.retryNotBefore - Date.now()}ms after a temporary failure`);
+      debugLog(`Send paused for ${pausedFor}ms after a temporary failure`);
       return;
     }
 
@@ -458,7 +460,17 @@ export class EventQueue {
     const serverWait = retryAfterMs != null && Number.isFinite(retryAfterMs)
       ? Math.min(Math.max(retryAfterMs, 0), MAX_RETRY_AFTER_MS) * (1 + Math.random() * 0.25)
       : 0;
-    this.retryNotBefore = Date.now() + Math.max(backoff, serverWait);
+    this.backoffStartedAt = Date.now();
+    this.retryNotBefore = this.backoffStartedAt + Math.max(backoff, serverWait);
+  }
+
+  /**
+   * What is left of the backoff. None when the phone's clock was set back to before the
+   * backoff started: waiting for the old time could stop sending for hours or days.
+   */
+  private backoffRemainingMs(): number {
+    const now = Date.now();
+    return now < this.backoffStartedAt ? 0 : Math.max(0, this.retryNotBefore - now);
   }
 
   /**
@@ -569,18 +581,22 @@ export class EventQueue {
 
     debugLog(`Network status changed: ${isOnline ? 'online' : 'offline'}`);
 
-    // If we just came online, replay any dead-lettered events (likely stranded BY the
-    // outage we just recovered from) and then drain the queue.
-    if (isOnline && !wasOnline) {
-      // The network is back: the backoff was for the outage, not for the server.
-      this.retryNotBefore = 0;
-      this.consecutiveTransientFailures = 0;
-      void this.replayDeadLetter().then(() => {
-        if (this.isOnline && this.queue.length > 0) {
-          this.processQueue();
-        }
-      });
-    }
+    if (isOnline && !wasOnline) this.networkRestored();
+  }
+
+  /**
+   * The network works again: send now. Replays any dead-lettered events (likely stranded BY
+   * the outage we just recovered from) and then drains the queue.
+   */
+  networkRestored(): void {
+    // The backoff was for the outage, not for the server.
+    this.retryNotBefore = 0;
+    this.consecutiveTransientFailures = 0;
+    void this.replayDeadLetter().then(() => {
+      if (this.isOnline && this.queue.length > 0) {
+        this.processQueue();
+      }
+    });
   }
 
   /**
@@ -603,7 +619,7 @@ export class EventQueue {
       isOnline: this.isOnline,
       oldestEventAge,
       dropped: { ...this.droppedCounts },
-      retryInMs: Math.max(0, this.retryNotBefore - Date.now()),
+      retryInMs: this.backoffRemainingMs(),
     };
   }
 

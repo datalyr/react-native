@@ -1,5 +1,6 @@
 import { EventPayload, QueuedEvent } from './types';
 import { debugLog, errorLog } from './utils';
+import { withTimeLimit } from './time-limit';
 import { SDK_VERSION, SDK_LIBRARY_NAME, SDK_USER_AGENT } from './version';
 
 interface HttpClientConfig {
@@ -131,10 +132,18 @@ export class HttpClient {
   // While set and in the future, IDFA events skip the tracking host (sent to the normal host
   // without the IDFA): it failed while the normal host answered (see avoidTrackingHostFor).
   private trackingHostAvoidedUntil = 0;
+  private trackingHostAvoidedSince = 0;
 
   /** The tracking host failed and the normal host answered: skip it for `ms`, then try again. */
   avoidTrackingHostFor(ms: number): void {
-    this.trackingHostAvoidedUntil = Date.now() + ms;
+    this.trackingHostAvoidedSince = Date.now();
+    this.trackingHostAvoidedUntil = this.trackingHostAvoidedSince + ms;
+  }
+
+  /** In the cool-down; not when the phone's clock was set back to before it started. */
+  private isTrackingHostAvoided(): boolean {
+    const now = Date.now();
+    return now < this.trackingHostAvoidedUntil && now >= this.trackingHostAvoidedSince;
   }
 
   private async authorizedAtProcessStart(): Promise<boolean> {
@@ -188,7 +197,7 @@ export class HttpClient {
     if (
       status === 3 &&
       !options?.avoidTrackingHost &&
-      Date.now() >= this.trackingHostAvoidedUntil &&
+      !this.isTrackingHostAvoided() &&
       (await this.authorizedAtProcessStart())
     ) {
       return { url: HttpClient.TRACKING_ENDPOINT, payload, viaTrackingHost: true };
@@ -311,7 +320,8 @@ export class HttpClient {
           // window instead of burning the retry budget and dead-lettering cold-start
           // events; after the window, fall through to the permanent 4xx path.
           const now = Date.now();
-          if (this.firstUnauthorizedAt === null) this.firstUnauthorizedAt = now;
+          // A clock set back starts the window again instead of stretching it.
+          if (this.firstUnauthorizedAt === null || now < this.firstUnauthorizedAt) this.firstUnauthorizedAt = now;
           if (now - this.firstUnauthorizedAt < HttpClient.UNAUTHORIZED_HOLD_MS) {
             if (!this.warnedUnauthorized) {
               this.warnedUnauthorized = true;
@@ -340,11 +350,13 @@ export class HttpClient {
 
       // Any 2xx is an accepted event, whatever the body: ingest answers 204 with no body
       // for an event it filters, and a JSON parse failure here used to count as a failed
-      // send and re-send an event the server had already taken.
+      // send and re-send an event the server had already taken. The timeout above ends with
+      // the headers, so the body has its own: one that never ends must not hold the queue.
       let responseData: any;
       try {
-        responseData = await response.json();
+        responseData = await withTimeLimit(response.json(), this.config.timeout, 'Reading the answer');
       } catch {
+        controller.abort();
         responseData = undefined;
       }
       debugLog(`Event sent successfully: ${payload.eventName}`, responseData);
@@ -402,7 +414,9 @@ export class HttpClient {
     const MAX_PER_WINDOW = 100;
 
     const now = Date.now();
-    this.requestTimes = this.requestTimes.filter((t) => now - t < WINDOW_MS);
+    // A time in the future means the clock was set back: forget it, or sending would wait
+    // until the clock catches up.
+    this.requestTimes = this.requestTimes.filter((t) => t <= now && now - t < WINDOW_MS);
 
     if (this.requestTimes.length >= MAX_PER_WINDOW) {
       // waitMs is mathematically <= WINDOW_MS + 5 (the oldest survived the filter, so

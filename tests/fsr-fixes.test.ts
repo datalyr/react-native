@@ -1,6 +1,7 @@
 // Runtime tests for the FULL_STACK_REVIEW_2026-06-10 RN/Expo fixes (FSR-8..FSR-98).
 // Exercises the REAL SDK source (utils, attribution, journey, event-queue, http-client,
 // network-status, auto-events) under node with RN native modules mocked.
+import { flushAll } from './fixtures/flush-all';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   parseQueryString,
@@ -366,7 +367,7 @@ describe('FSR-9 destroy→initialize lifecycle', () => {
     const sdk = new DatalyrSDK();
     await sdk.initialize({ apiKey: 'dk_test', flushInterval: 999999, enableAutoEvents: false } as any);
     await sdk.track('first');
-    await sdk.flush();
+    await flushAll(sdk);
     const countAfterFirst = sentBodies.filter((b) => b?.event === 'first').length;
     expect(countAfterFirst).toBe(1);
 
@@ -376,7 +377,7 @@ describe('FSR-9 destroy→initialize lifecycle', () => {
     // and every later track() rotted in the capped pre-init queue.
     await sdk.initialize({ apiKey: 'dk_test', flushInterval: 999999, enableAutoEvents: false } as any);
     await sdk.track('after_reinit');
-    await sdk.flush();
+    await flushAll(sdk);
     expect(sentBodies.some((b) => b?.event === 'after_reinit')).toBe(true);
     sdk.destroy();
   });
@@ -396,7 +397,7 @@ describe('FSR-10/40 $alias identity correctness', () => {
     await sdk.identify('OLD_USER');
     // Now alias to a NEW id. $alias fires BEFORE the internal identify(NEW).
     await sdk.alias('NEW_USER');
-    await sdk.flush();
+    await flushAll(sdk);
 
     const aliasBody = sentBodies.find((b) => b?.event === '$alias');
     expect(aliasBody).toBeTruthy();
@@ -413,7 +414,7 @@ describe('FSR-10/40 $alias identity correctness', () => {
     // Call alias BEFORE initialize — gets queued in preInitQueue with previousId='' at call time.
     await sdk.alias('NEW_USER_2');
     await sdk.initialize({ apiKey: 'dk_test', flushInterval: 999999, enableWebToAppAttribution: false, enableAutoEvents: false } as any);
-    await sdk.flush();
+    await flushAll(sdk);
 
     const aliasBody = sentBodies.find((b) => b?.event === '$alias');
     expect(aliasBody).toBeTruthy();
@@ -438,7 +439,7 @@ describe('FSR-85 caller fields win over persisted attribution', () => {
     const { attributionManager } = require('../src/attribution');
     await attributionManager.setAttributionData({ utm_source: 'install_source' });
     await sdk.track('purchase', { utm_source: 'push_campaign' });
-    await sdk.flush();
+    await flushAll(sdk);
     const body = sentBodies.find((b) => b?.event === 'purchase');
     expect(body.properties.utm_source).toBe('push_campaign'); // caller wins
     sdk.destroy();

@@ -2,9 +2,9 @@
  * The deferred web→app install lookup request, shared by the bare React Native and the
  * Expo SDK so both time it, classify its failures and report them the same way.
  *
- * Only the time to the response HEADERS is bounded (DEFERRED_LOOKUP_TIMEOUT_MS). Reading
- * the body happens after the timer is cleared, so an answer whose headers arrive inside
- * the bound is never reported as a failure, however slowly its body follows.
+ * DEFERRED_LOOKUP_TIMEOUT_MS bounds only the time to the response HEADERS, so an answer
+ * whose headers arrive in time is not reported as a failure because its body is slow. The
+ * caller gives the body a longer limit of its own.
  */
 
 /** Time the lookup waits for the server's response headers before giving up. */
@@ -12,7 +12,7 @@ export const DEFERRED_LOOKUP_TIMEOUT_MS = 10000;
 
 /**
  * Why a lookup produced no usable answer:
- * - `timeout`: no response headers within DEFERRED_LOOKUP_TIMEOUT_MS
+ * - `timeout`: no response headers within DEFERRED_LOOKUP_TIMEOUT_MS, or a body that never ended
  * - `network`: the request failed before any answer (offline, DNS, TLS, reset)
  * - `http_4xx` / `http_5xx` / `http_other`: the server answered with a non-2xx status
  * - `decode`: a 2xx whose body is not JSON
