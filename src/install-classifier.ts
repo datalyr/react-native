@@ -3,7 +3,7 @@
  *
  * The SDK used to fire `app_install` on its first launch, keyed only on its own
  * storage marker, so an app that added DATALYR in an update reported every
- * existing user as an install (thousands of existing users in one app).
+ * existing user as an install.
  * The earlier guard only caught devices that had run an OLDER DATALYR build. The question is
  * "did a build of this app already run here before this process": files the app
  * wrote in an earlier process predate this process's start, and on Android an

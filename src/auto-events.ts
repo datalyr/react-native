@@ -115,10 +115,7 @@ export class AutoEventsManager {
           // longer than the timeout, so `handleSessionTimeout` never fired (its
           // timer only runs while the app is alive) and `handleAppForeground`'s
           // end-and-restart path was never reached either. This branch used to
-          // abandon it silently, which is why only **7.3%** of sessions ever got
-          // a `session_end` (measured 2026-07-25 on ws 0980fb33: 106,913
-          // session_start vs 7,782 session_end over 7 days; 2.6–7.2% elsewhere).
-          // Session duration was therefore uncomputable for ~93% of sessions.
+          // abandon it silently, so most sessions never got a `session_end`.
           //
           // endSession() stamps both `duration_ms` and the event `timestamp`
           // from the session's own `lastActivity`, NOT from now — so the

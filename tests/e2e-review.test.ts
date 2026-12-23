@@ -1,6 +1,5 @@
-// Runtime tests for the 2026-06-03 e2e-review fixes. Exercises the REAL HttpClient +
-// EventQueue source (RN native modules mocked via jest moduleNameMapper). Previously the
-// SDK had no runtime tests — only tsc.
+// The payload, the send loop and the dead-letter store, with the real HttpClient and
+// EventQueue (React Native's modules are mocked in jest.config.js).
 import { SDK_VERSION } from '../src/version';
 import { HttpClient } from '../src/http-client';
 import { EventQueue } from '../src/event-queue';
@@ -27,9 +26,9 @@ describe('wire contract — transformForServerAPI', () => {
 
     const wire = (client as any).transformForServerAPI(payload);
 
-    // IOS-31 equivalent: ingest's server-track handler reads context.session_id.
+    // The server reads context.session_id.
     expect(wire.context.session_id).toBe('sess_xyz');
-    // RN-20: assert against the shared constant, never a literal. This line
+    // assert against the shared constant, never a literal. This line
     // itself used to be a hardcoded '1.7.15' — i.e. a seventh drift site that
     // broke on every release, in the very test meant to catch stale versions.
     expect(wire.context.version).toBe(SDK_VERSION);

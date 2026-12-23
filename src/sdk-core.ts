@@ -55,7 +55,7 @@ import { networkStatusManager } from './network-status';
 import { NATIVE_CALL_LIMIT_MS, withTimeLimit, TimeLimitError } from './time-limit';
 import { serialisable } from './serialisable';
 // Provider namespaces the server's webhooks join on `external_ids` (one list shared by
-// both entry points; MUST match the server's person-contract.js).
+// both entry points; MUST match the server's list).
 import { KNOWN_EXTERNAL_NAMESPACES } from './provider-namespaces';
 import { PROVISIONAL_MARKER, provisionalFlagFor, isProvisionalFlagFor } from './provisional-identity';
 
@@ -161,7 +161,7 @@ function buildStateFor(ctor: object): BuildState {
 }
 
 // Once-per-install dedupe marker for the identify(email) web-attribution lookup. Module
-// const (not a local in fetchAndMergeWebAttribution) so reset() can drop it — 9.C.1.
+// const (not a local in fetchAndMergeWebAttribution) so reset() can drop it.
 const WEB_ATTRIBUTION_CHECKED_KEY = 'datalyr_web_attribution_checked';
 
 /**
@@ -297,7 +297,7 @@ export class DatalyrSDKCore {
       // Set up configuration
       this.state.config = { ...this.state.config, ...config };
 
-      // DEP-01: surface options that are accepted and then ignored.
+      // surface options that are accepted and then ignored.
       warnAboutIgnoredOptions(config as Record<string, any>);
 
       // Tear down the placeholder queue built in the constructor BEFORE installing the
@@ -720,18 +720,12 @@ export class DatalyrSDKCore {
       // Redundant-identify suppression: identify() is host-app-driven and apps
       // commonly call it every launch/screen. Re-emitting $identify and re-running
       // the web-attribution lookup for an UNCHANGED identity teaches the server
-      // nothing. Measured 2026-07-25: 6.8 identifies/visitor/day on shipped
-      // builds, worst single user 129 in 24h. The identity hash includes the visitor id
+      // nothing. The identity hash includes the visitor id
       // so a rotation (reset/new install) always re-emits and links are never lost.
       // HASH the identity — never persist the raw identity.
-      //
-      // The 1.7.15 version stored this string verbatim in plaintext AsyncStorage,
-      // which meant the suppression feature itself wrote PII at rest:
-      //   visitor123|user@example.com|email=user@example.com&phone=+15551234
-      // iOS hashes with SHA-256 and the web SDK hashes with FNV-1a for exactly
-      // this reason; RN was the outlier. The value is only ever compared for
-      // equality, so a non-cryptographic digest is sufficient — and `identify()`
-      // is synchronous here, so an async WebCrypto-style digest is not an option.
+      // The value is only ever compared for equality, so a non-cryptographic digest is
+      // sufficient — and `identify()` is synchronous here, so an async WebCrypto-style
+      // digest is not an option.
       const identityHash = this.stableEmailHash(
         `${this.state.visitorId}|${userId}|${
           properties ? Object.keys(properties).sort().map((k) => `${k}=${asText((properties as Record<string, unknown>)[k])}`).join('&') : ''
@@ -746,7 +740,7 @@ export class DatalyrSDKCore {
 
       await this.persistUserData();
 
-      // 9.C.6: normalize identity trait keys (camelCase → snake_case) and hoist email/phone to
+      // normalize identity trait keys (camelCase → snake_case) and hoist email/phone to
       // the event root, so server-side advanced matching (which keys on first_name/last_name/
       // phone) finds them. Mirrors the iOS identify() key set. Raw props are still spread (so
       // custom traits survive); the normalized snake keys are hoisted last and win.
@@ -835,8 +829,8 @@ export class DatalyrSDKCore {
     try {
       // Web→app attribution is a one-time, install-time fact — resolve it AT MOST
       // ONCE per email per install. Apps call identify(email) every session; without
-      // this, each one re-fires /attribution/lookup (~100k/day from a single app,
-      // 99.7% misses). Skip if we've already definitively resolved/checked this email.
+      // this, each one re-fires /attribution/lookup. Skip if we've already definitively
+      // resolved/checked this email.
       const emailHash = this.stableEmailHash(email);
       const checked = (await this.u.Storage.getItem<string[]>(WEB_ATTRIBUTION_CHECKED_KEY)) || [];
       if (checked.includes(emailHash)) {
@@ -846,7 +840,7 @@ export class DatalyrSDKCore {
 
       debugLog('Fetching web attribution for email:', email);
 
-      // BATCH-8(j): bound the request — a stalled connection would otherwise hang this
+      // bound the request — a stalled connection would otherwise hang this
       // promise indefinitely (identify(email) runs every session), leaking timers/sockets.
       // Mirrors the deferred-lookup 10s guard. On abort/timeout the catch leaves `checked`
       // unset, so the next identify(email) retries.
@@ -901,9 +895,8 @@ export class DatalyrSDKCore {
 
       // Never record an identity-only result as a web match: a real browser
       // visitor with NO click found is an identity, not a touch. The server's
-      // public route now returns found:false for these, but guard here too —
-      // recording them minted ~1,700/hr of false self-referential bridge rows
-      // on one workspace. Same for a result whose visitor_id is OUR OWN
+      // public route now returns found:false for these, but guard here too.
+      // Same for a result whose visitor_id is OUR OWN
       // current visitor: that is this SDK's prior events reflected back.
       if (webAttribution.identity_only === true) {
         debugLog('Web attribution is identity-only — skipping bridge event');
@@ -938,9 +931,8 @@ export class DatalyrSDKCore {
         wbraid: webAttribution.wbraid,
         // twclid / li_fat_id / sclid / aleid (+ alart), only when present (see presentWebMatchIds).
         ...presentWebMatchIds(webAttribution),
-        // Emit `_fbp`/`_fbc` (the Meta cookie names the attribution MV + postback extract
-        // via JSONExtractString(event_data,'_fbp')) as well as the bare keys — the bare
-        // `fbp`/`fbc` alone have no reader, so recovered web fbp/fbc never reached Meta CAPI.
+        // Emit `_fbp`/`_fbc` (Meta's cookie names, the ones the server reads) as well as the
+        // bare keys.
         fbp: webAttribution.fbp,
         fbc: webAttribution.fbc,
         _fbp: webAttribution.fbp,
@@ -1201,9 +1193,8 @@ export class DatalyrSDKCore {
         wbraid: webAttribution.wbraid,
         // twclid / li_fat_id / sclid / aleid (+ alart), only when present (see presentWebMatchIds).
         ...presentWebMatchIds(webAttribution),
-        // Emit `_fbp`/`_fbc` (the Meta cookie names the attribution MV + postback extract
-        // via JSONExtractString(event_data,'_fbp')) as well as the bare keys — the bare
-        // `fbp`/`fbc` alone have no reader, so recovered web fbp/fbc never reached Meta CAPI.
+        // Emit `_fbp`/`_fbc` (Meta's cookie names, the ones the server reads) as well as the
+        // bare keys.
         fbp: webAttribution.fbp,
         fbc: webAttribution.fbc,
         _fbp: webAttribution.fbp,
@@ -1385,8 +1376,7 @@ export class DatalyrSDKCore {
    *
    * `$attribution_match` is deliberately separate from `$web_attribution_matched`:
    * the latter is the BRIDGE event downstream readers consume to thread web attribution
-   * onto mobile conversions (ingest's lyr bridge follows it, and api/core/identity.js
-   * resolves Meta CAPI recovery through it), so it must keep firing only when there IS a
+   * onto mobile conversions, so it must keep firing only when there IS a
    * real match to thread. This one is pure telemetry — it fires on every definitive
    * attempt, which is what turns "we matched 40 installs" into "we matched 40 of 300,
    * and 180 of the misses were no_candidates".
@@ -1434,8 +1424,7 @@ export class DatalyrSDKCore {
 
       const aliasData = {
         newUserId,
-        // ingest's $alias link builder reads camelCase `userId`/`previousId`; `newUserId`
-        // alone wrote no link. Emit `userId` too. (Event name must be `$alias`, below.)
+        // The server reads `userId` and `previousId`; `newUserId` alone links nothing.
         userId: newUserId,
         previousId: previousId || this.state.currentUserId || this.state.anonymousId,
         visitorId: this.state.visitorId,
@@ -1444,8 +1433,7 @@ export class DatalyrSDKCore {
 
       debugLog('Aliasing user:', aliasData);
 
-      // Track $alias (NOT 'alias' — ingest matches only the '$alias' event name, so the
-      // bare name wrote zero visitor_user_links: alias-based identity merges were dropped).
+      // The event name must be '$alias': the server ignores 'alias'.
       await this.track('$alias', aliasData);
 
       // An explicit alias is a same-person identity merge, not an account switch. Preserve
@@ -1513,7 +1501,7 @@ export class DatalyrSDKCore {
         // the Meta CAPI bridge leaks click-ids/PII between them).
         this.state.anonymousId = await this.u.rotateAnonymousId();
 
-        // 9.C.1: rotate the visitor ID too — it rides every event payload and is what the
+        // rotate the visitor ID too — it rides every event payload and is what the
         // attribution read-path resolves through, so keeping it stitches the next user's
         // events to this user's device history. (iOS reset() regenerates visitorId
         // alongside anonymousId.)
@@ -1537,13 +1525,13 @@ export class DatalyrSDKCore {
         await rotate();
       }
 
-      // 9.C.1: drop the once-per-install web-attribution-checked marker. It dedupes the
+      // drop the once-per-install web-attribution-checked marker. It dedupes the
       // identify(email) lookup against attribution we just wiped; leaving it would
       // permanently block re-recovery when a user re-identifies on this install
       // (logout/login, QA flows). (Mirrors the iOS SDK.)
       await this.u.Storage.removeItem(WEB_ATTRIBUTION_CHECKED_KEY);
 
-      // 9.C.2: a new user identity starts a fresh SKAN conversion-value window — clear
+      // a new user identity starts a fresh SKAN conversion-value window — clear
       // the persisted high-water/window-lock so the previous user's higher value doesn't
       // suppress all of the next user's conversion updates.
       await SKAdNetworkBridge.resetConversionState();
@@ -2224,10 +2212,9 @@ export class DatalyrSDKCore {
         timezone: deviceInfo.timezone,
         // ISO-3166-1 alpha-2 derived from device locale ('en-US' → 'US'). For
         // users who skip the web lander entirely (no web→app bridge to inherit
-        // geo from), this is the only zero-config country signal — meta.js
-        // USER_DATA_PATHS.country picks it up at the top level and hashes for
-        // CAPI's `country` match key. Bridge-recovered geo still overrides
-        // when present (server-side spread order).
+        // geo from), this is the only zero-config country signal, used for
+        // Meta's `country` match key. Geo recovered from the web still wins
+        // on the server.
         country: this.u.deriveCountryFromLocale(deviceInfo.locale) || undefined,
         carrier: deviceInfo.carrier,
         network_type: this.u.getNetworkType(),
@@ -2268,8 +2255,7 @@ export class DatalyrSDKCore {
 
     // $alias/$identify carry their OWN userId in eventData (the NEW id). alias() fires
     // $alias BEFORE its internal identify(), so state.currentUserId is still the OLD/
-    // persisted id here — overwriting eventData.userId with it would write the
-    // visitor_user_links row to the WRONG user (ingest reads ed.userId, camelCase). Only
+    // persisted id here — overwriting eventData.userId with it would link the WRONG user. Only
     // fill userId from currentUserId when the event didn't already provide one.
     if (identity.userId) {
       payload.userId = identity.userId;
@@ -2585,7 +2571,7 @@ export class DatalyrSDKCore {
       this.withinStartup('Apple Search Ads', appleSearchAdsIntegration.initialize(config.debug)),
       // Google Play Install Referrer (Android only)
       this.withinStartup('Play install referrer', playInstallReferrerIntegration.initialize()),
-      // 9.C.3: register for SKAdNetwork / AdAttributionKit attribution once at init (iOS-only;
+      // register for SKAdNetwork / AdAttributionKit attribution once at init (iOS-only;
       // the bridge no-ops off-iOS and swallows-and-logs any failure). Without this the first
       // SKAN conversion-value update could be dropped for not being registered.
       this.withinStartup('SKAdNetwork registration', SKAdNetworkBridge.registerForAttribution().then(() => undefined)),

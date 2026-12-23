@@ -1,4 +1,4 @@
-// FX-052 (SDK part) and INST-01 (SDK slice): the deferred install lookup
+// The deferred install lookup
 // (POST /attribution/deferred-lookup) sends the install's anonymous_id, so the api can
 // record a click claim as owned by this device (DEFERRED_IP_CLAIM_CHECK); and every
 // failed lookup reports WHY on its `$attribution_match` / `request_failed` event —

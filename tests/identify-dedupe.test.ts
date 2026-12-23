@@ -101,7 +101,7 @@ for (const [variant, createSDK] of variants) {
         const stored = await AsyncStorage.getItem('@datalyr/last_identity_fingerprint');
         expect(stored).not.toBeNull();
 
-        // RN-23: the stored value must be a HASH, never the raw identity. The
+        // the stored value must be a HASH, never the raw identity. The
         // first version of this test asserted `toContain('user_1')`, which pinned
         // the PII-bearing plaintext in place — the suppression feature would have
         // written `visitor|user@example.com|email=user@example.com` to disk and a
@@ -152,8 +152,7 @@ for (const [variant, createSDK] of variants) {
     });
 
     test('suppression survives a restart — it is persisted, not in-memory', async () => {
-      // A host calling identify() once per launch is the exact pattern that
-      // produced 6.8 identifies/visitor/day in production. A memory-only
+      // Many apps call identify() once per launch. A memory-only
       // identity hash would not damp it at all.
       const first = createSDK();
       try {
@@ -193,7 +192,7 @@ for (const [variant, createSDK] of variants) {
   });
 }
 
-// RN-19 — suppression must not block the web-attribution lookup retry.
+// suppression must not block the web-attribution lookup retry.
 //
 // The bug 1.7.15 introduced: the redundant-identify early return sat BEFORE the
 // only call site of fetchAndMergeWebAttribution. That function marks an email

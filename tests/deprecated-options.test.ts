@@ -1,4 +1,4 @@
-// DEP-01 — options that are accepted and then ignored must say so at runtime.
+// options that are accepted and then ignored must say so at runtime.
 //
 // A @deprecated JSDoc tag only shows in an editor. Several of these also read
 // like working aliases ("Use `endpoint` instead") when nothing reads them at
@@ -22,7 +22,7 @@ function freshWarn(): (config: Record<string, any>) => void {
   return fn;
 }
 
-describe('DEP-01 — ignored config options warn at runtime', () => {
+describe('ignored config options warn at runtime', () => {
   let warn: jest.SpyInstance;
 
   beforeEach(() => {

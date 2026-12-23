@@ -953,8 +953,8 @@ export class AttributionManager {
       gapFill(key, webAttribution[key]);
     }
 
-    // Meta cookies — emit BOTH the bare and underscore-prefixed keys (the attribution MV +
-    // postback extract `_fbp`/`_fbc`; the bare keys have no server reader on their own).
+    // Meta cookies — emit BOTH the bare and underscore-prefixed keys (the server reads
+    // `_fbp`/`_fbc`).
     gapFill('fbp', webAttribution.fbp);
     gapFill('fbc', webAttribution.fbc);
     gapFill('_fbp', webAttribution.fbp);
@@ -1022,7 +1022,7 @@ export class AttributionManager {
   }
 
   /**
-   * Clear attribution for a user reset (logout→login on a shared device) — 9.C.1.
+   * Clear attribution for a user reset (logout→login on a shared device).
    *
    * Unlike clearAttributionData(), this PRESERVES the first-launch marker: wiping it
    * would make the next launch look like a fresh install, re-running install tracking

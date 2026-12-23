@@ -3,10 +3,10 @@ export interface AutoEventConfig {
   trackSessions?: boolean;
   trackScreenViews?: boolean;
   /** @deprecated **NOT IMPLEMENTED** — never read. `app_update` is manual-only
-   *  via `trackAppUpdate()`. (DEP-01) */
+   *  via `trackAppUpdate()`. */
   trackAppUpdates?: boolean;
   /** @deprecated **NOT IMPLEMENTED** — never read. The SDK emits no performance
-   *  events. (DEP-01) */
+   *  events. */
   trackPerformance?: boolean;
   sessionTimeoutMs?: number;
 }
@@ -65,7 +65,7 @@ export interface DatalyrConfig {
 
   /**
    * @deprecated **IGNORED — not read anywhere.** This is not an alias for
-   * `endpoint`; setting it has no effect at all. Use `endpoint`. (DEP-01)
+   * `endpoint`; setting it has no effect at all. Use `endpoint`.
    *
    * Note `endpoint` itself is only honoured when `useServerTracking: false` —
    * otherwise http-client.ts hardcodes ingest.datalyr.com/track.
@@ -102,7 +102,7 @@ export interface DatalyrConfig {
 
   /**
    * @deprecated **IGNORED — not read anywhere.** Not an alias for
-   * `maxQueueSize`; setting it has no effect. Use `maxQueueSize`. (DEP-01)
+   * `maxQueueSize`; setting it has no effect. Use `maxQueueSize`.
    */
   maxEventQueueSize?: number;
 
@@ -112,7 +112,7 @@ export interface DatalyrConfig {
    * NOT stop or limit collection — the only way to stop collection is to not
    * call `initialize()`. Honouring it means building a consent apparatus the
    * mobile SDKs do not have; the web SDK's `shouldTrack()` is the reference.
-   * (DEP-01)
+   *
    */
   respectDoNotTrack?: boolean;
 
@@ -144,7 +144,7 @@ export interface DatalyrConfig {
 
   /**
    * @deprecated **IGNORED — not read anywhere.** Not an alias for
-   * `autoEventConfig`; setting it has no effect. Use `autoEventConfig`. (DEP-01)
+   * `autoEventConfig`; setting it has no effect. Use `autoEventConfig`.
    */
   autoEvents?: AutoEventConfig;
 
@@ -153,7 +153,7 @@ export interface DatalyrConfig {
 
   /**
    * @deprecated **IGNORED — not read anywhere.** Not an alias; setting it has no
-   * effect. Use the top-level `maxRetries` and `retryDelay`. (DEP-01)
+   * effect. Use the top-level `maxRetries` and `retryDelay`.
    */
   retryConfig?: {
     maxRetries: number;

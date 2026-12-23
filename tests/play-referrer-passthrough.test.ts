@@ -1,13 +1,13 @@
 // The Play install referrer is the ONE deterministic Android install bridge, so it is
-// also the only place an Android install can learn its ad entity ids — and, since the
-// edge redirect packs dl_click_id there, its Meta/TikTok click id — without the
+// also the only place an Android install can learn its ad entity ids — and, since a
+// DATALYR link packs dl_click_id there, its Meta/TikTok click id — without the
 // probabilistic IP match. parseReferrerUrl kept these params on referrerData, but
 // getAttributionData()'s fixed-shape return dropped them: the deterministic bridge
 // delivered names and Google ids while everything else died at that boundary.
 
 import { playInstallReferrerIntegration } from '../src/integrations/play-install-referrer';
 
-/** What the edge worker's appendPlayReferrer actually emits (values pre-encoded). */
+/** What a DATALYR link puts in the referrer (values pre-encoded). */
 const EDGE_REFERRER =
   'dl_click_id=fb.1.123.AbCdEf&dl_click_id_type=fbclid' +
   '&utm_source=facebook&utm_medium=cpc&utm_campaign=Summer%20CBO' +

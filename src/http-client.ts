@@ -531,9 +531,8 @@ export class HttpClient {
         library: SDK_LIBRARY_NAME,
         version: SDK_VERSION,
         source: 'mobile_app',
-        // session_id MUST be in context — ingest's server-track handler reads the session
-        // id from context.session_id, NOT properties; without it ingest discards the SDK's
-        // session and synthesizes its own hour-bucketed one for every event.
+        // session_id MUST be in context, NOT properties: only there the server takes it as
+        // the event's session.
         session_id: payload.sessionId,
         userProperties: payload.userProperties,
       },

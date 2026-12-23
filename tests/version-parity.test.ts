@@ -1,12 +1,9 @@
-// RN-20 — the SDK version must be written in exactly one place.
+// The SDK version must be written in exactly one place.
 //
 // There used to be six independent hardcoded literals (package.json, the
 // envelope's context.version, the User-Agent, properties.sdk_version on the bare
 // build, the same on Expo, and a third stamp used only by app_install on each).
-// They all happened to agree at 1.7.15, but nothing enforced it — and the
-// identical structure on iOS drifted for four straight releases, so a single
-// production request carried envelope 2.1.1, payload 2.1.3 and User-Agent 2.0.2
-// at once (measured 2026-07-25).
+// They all happened to agree at 1.7.15, but nothing enforced it.
 //
 // These tests make a half-bumped release a hard failure.
 
@@ -25,7 +22,7 @@ function tsFilesBelow(dir: string): string[] {
   });
 }
 
-describe('RN-20 — single source of truth for the SDK version', () => {
+describe('single source of truth for the SDK version', () => {
   test('SDK_VERSION matches package.json', () => {
     const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
     expect(SDK_VERSION).toBe(pkg.version);
@@ -47,9 +44,7 @@ describe('RN-20 — single source of truth for the SDK version', () => {
   });
 
   test('the library name is the exact string server-side platform detection keys on', () => {
-    // The ingest worker's detectSource() maps this literal to
-    // source: 'mobile_app'. Changing it silently reclassifies every mobile
-    // event as 'api'. The Expo build ships under the same name and is
+    // Changing it silently reclassifies every mobile event. The Expo build ships under the same name and is
     // distinguished by sdk_variant.
     expect(SDK_LIBRARY_NAME).toBe('@datalyr/react-native');
   });

@@ -1,6 +1,5 @@
 // Provisional (pre-login) user id — identify(id, props, { provisional: true }).
-// Contract: datalyr-v2 docs/identity-resolution/provisional-conversion.md (§2.10). Wire
-// marker: eventData.$provisional_user_id = true. No $alias is ever sent by the SDK.
+// Wire marker: eventData.$provisional_user_id = true. No $alias is ever sent by the SDK.
 // Every test runs against BOTH entry points (bare RN and Expo).
 
 jest.mock('expo-application', () => ({

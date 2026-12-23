@@ -72,9 +72,8 @@ export const generateUUID = (): string => {
  * the matched web visitor's lander pageview carries geo via the bridge. For
  * users who land directly in-app (no web prelander), there's no bridge to
  * inherit from. Device locale ('en-US', 'pt_BR') is the only zero-config
- * country signal the SDK can stamp; meta.js USER_DATA_PATHS.country picks up
- * top-level `country` as its first match key, so this hash slots into CAPI's
- * `country` user_data field without further changes.
+ * country signal the SDK can stamp. The server uses it for Meta's `country`
+ * match key.
  *
  * Returns null when the locale doesn't carry a region (e.g. 'en' alone), so
  * the caller can decide whether to omit or fall back.
@@ -220,9 +219,7 @@ export const getOrCreateAnonymousId = async (): Promise<string> => {
  *
  * Used by reset() (logout) so the next user does NOT share the previous user's
  * anonymousId. Without rotation, reset()+identify(userB) links the SAME anon_xxx to
- * BOTH users in visitor_user_links, and the Meta CAPI identity bridge then resolves
- * across both — leaking click-ids/PII between users. (RN analog of the web SDK's
- * privacy rotation and the Node SDK.) Returns the new id (memory-only on failure).
+ * BOTH users, and mixes their attribution. Returns the new id (memory-only on failure).
  */
 export const rotateAnonymousId = async (): Promise<string> => {
   const anonymousId = `anon_${generateUUID()}`;
@@ -235,7 +232,7 @@ export const rotateAnonymousId = async (): Promise<string> => {
 };
 
 /**
- * Rotate the persistent visitor ID — generate a fresh UUID and persist it (9.C.1).
+ * Rotate the persistent visitor ID — generate a fresh UUID and persist it.
  *
  * Used by reset() (logout): visitorId rides every event payload and is what the
  * attribution read-path resolves through, so keeping it across logout→login stitches the
@@ -335,7 +332,7 @@ let deviceInfoPromise: Promise<DeviceInfoType> | null = null;
  * Best-effort real runtime locale. Used by the device-info fallbacks instead of a
  * hardcoded 'en-US' — that fabricated country='US' on EVERY event for degraded installs
  * (Expo Go via the plain-RN entry, missing peer dep, or any DeviceInfo getter throw),
- * overriding accurate Cloudflare geo for Meta CAPI matching. Returns undefined if the
+ * overriding the accurate country the server knows, for Meta CAPI matching. Returns undefined if the
  * runtime can't resolve one (so country is omitted, not fabricated).
  */
 const getRuntimeLocale = (): string | undefined => {
@@ -674,7 +671,7 @@ export const Storage = {
 };
 
 /**
- * DEP-01: warn once about config options that are accepted and then ignored.
+ * warn once about config options that are accepted and then ignored.
  *
  * A `@deprecated` JSDoc tag only shows in an editor — it does not reach a
  * developer who copied a config from an old README, and several of these read

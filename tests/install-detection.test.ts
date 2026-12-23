@@ -1,4 +1,4 @@
-// RN-22 — `enableAttribution: false` must not silently kill app_install.
+// `enableAttribution: false` must not silently kill app_install.
 //
 // Install detection lived only inside attributionManager.initialize(), which the
 // SDK skips entirely when the flag is off. The result was silent and permanent:
@@ -128,7 +128,7 @@ for (const [variant, createSDK] of variants) {
 }
 
 for (const [variant, createSDK] of variants) {
-  describe(`${variant} — RN-24: upgrading an existing install must not re-fire app_install`, () => {
+  describe(`${variant} — upgrading an existing install must not re-fire app_install`, () => {
     it('suppresses app_install for a device that already ran an older build', async () => {
       // The regression this guards: an `enableAttribution: false` app never wrote
       // @datalyr/first_launch_time, so without a guard EVERY existing device would
