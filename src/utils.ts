@@ -14,6 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { DeviceInfo as DeviceInfoType, DeviceContext } from './types';
 import { isDebugLogging } from './debug-log';
+import { withTimeLimit } from './time-limit';
 
 // Storage Keys
 export const STORAGE_KEYS = {
@@ -455,6 +456,8 @@ export const clearDeviceInfoCache = (): void => {
   deviceInfoPromise = null;
 };
 
+const DEVICE_DETAIL_LIMIT_MS = 5000;
+
 /**
  * Internal function to fetch device info
  */
@@ -481,66 +484,44 @@ const fetchDeviceInfoInternal = async (): Promise<DeviceInfoType> => {
     };
   }
 
-  try {
-    const [
-      model,
-      manufacturer,
-      osVersion,
-      appVersion,
-      buildNumber,
-      bundleId,
-      timezone,
-      locale,
-      carrier,
-      isEmulator,
-    ] = await Promise.all([
-      DeviceInfo.getModel(),
-      DeviceInfo.getManufacturer(),
-      DeviceInfo.getSystemVersion(),
-      DeviceInfo.getVersion(),
-      DeviceInfo.getBuildNumber(),
-      DeviceInfo.getBundleId(),
-      DeviceInfo.getTimezone(),
-      DeviceInfo.getDeviceLocale(),
-      DeviceInfo.getCarrier().catch(() => undefined),
-      DeviceInfo.isEmulator(),
-    ]);
+  // One detail that cannot be read, or never comes, must not cost the others: every event
+  // waits for this. The answer is kept, so the limit is reached at most once per launch.
+  const read = async <T>(name: string, fallback: T): Promise<T> => {
+    try {
+      return (await withTimeLimit(Promise.resolve(DeviceInfo[name]()), DEVICE_DETAIL_LIMIT_MS, name)) ?? fallback;
+    } catch (error) {
+      debugLog(`Failed to read ${name} from react-native-device-info:`, error);
+      return fallback;
+    }
+  };
+  const [deviceId, model, manufacturer, osVersion, appVersion, buildNumber, bundleId, carrier, isEmulator] = await Promise.all([
+    getOrCreateDeviceId(),
+    read('getModel', 'Unknown'),
+    read('getManufacturer', Platform.OS === 'ios' ? 'Apple' : 'Android'),
+    read('getSystemVersion', Platform.Version.toString()),
+    read('getVersion', '1.0.0'),
+    read('getBuildNumber', '1'),
+    read('getBundleId', 'unknown'),
+    read<string | undefined>('getCarrier', undefined),
+    read('isEmulator', false),
+  ]);
 
-    return {
-      deviceId: await getOrCreateDeviceId(),
-      model,
-      manufacturer,
-      osVersion,
-      appVersion,
-      buildNumber,
-      bundleId,
-      screenWidth: width,
-      screenHeight: height,
-      timezone,
-      locale,
-      carrier,
-      isEmulator,
-    };
-  } catch (error) {
-    console.warn('Failed to collect device info:', error);
-
-    // Fallback device info
-    return {
-      deviceId: await getOrCreateDeviceId(),
-      model: 'Unknown',
-      manufacturer: Platform.OS === 'ios' ? 'Apple' : 'Android',
-      osVersion: Platform.Version.toString(),
-      appVersion: '1.0.0',
-      buildNumber: '1',
-      bundleId: 'unknown',
-      screenWidth: width,
-      screenHeight: height,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      // Real runtime locale (was hardcoded 'en-US', fabricating country='US' for everyone).
-      locale: getRuntimeLocale(),
-      isEmulator: false,
-    };
-  }
+  return {
+    deviceId,
+    model,
+    manufacturer,
+    osVersion,
+    appVersion,
+    buildNumber,
+    bundleId,
+    screenWidth: width,
+    screenHeight: height,
+    // Not from react-native-device-info: it has had no such functions for years.
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    locale: getRuntimeLocale(),
+    carrier,
+    isEmulator,
+  };
 };
 
 /**
