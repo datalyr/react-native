@@ -1,0 +1,51 @@
+name: Native build
+
+# Builds a real iOS and Android app with the package. Slow, so only when something native
+# changes, and weekly against the newest Expo SDK.
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'android/**'
+      - '*.podspec'
+      - 'expo-module.config.json'
+      - 'app.plugin.js'
+      - 'package.json'
+      - 'scripts/check-app.sh'
+      - '.github/workflows/native-build.yml'
+  schedule:
+    - cron: '47 13 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: macos-latest
+          - platform: android
+            runner: ubuntu-latest
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --legacy-peer-deps
+      - run: npm run build
+      - run: npm pack
+      - name: Build the app
+        run: |
+          if [ -n "${JAVA_HOME_17_X64:-}" ]; then export JAVA_HOME="$JAVA_HOME_17_X64"; fi
+          bash scripts/check-app.sh datalyr-react-native-*.tgz latest ${{ matrix.platform }}
