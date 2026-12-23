@@ -52,6 +52,7 @@ import { SKAdNetworkBridge } from './native/SKAdNetworkBridge';
 import { appleSearchAdsIntegration, playInstallReferrerIntegration } from './integrations';
 import { AppleSearchAdsAttribution, AdvertiserInfoBridge, TrackingStartBridge, isNativeModuleAvailable } from './native/DatalyrNativeBridge';
 import { networkStatusManager } from './network-status';
+import { withTimeLimit, TimeLimitError } from './time-limit';
 // Provider namespaces the server's webhooks join on `external_ids` (one list shared by
 // both entry points; MUST match the server's person-contract.js).
 import { KNOWN_EXTERNAL_NAMESPACES } from './provider-namespaces';
@@ -60,6 +61,9 @@ import { PROVISIONAL_MARKER, provisionalFlagFor, isProvisionalFlagFor } from './
 // Largest serialized `eventData` accepted by track(). Ingest answers 413 above its body
 // cap; dropping here (with a loud log) beats a queued event that can never deliver.
 const MAX_EVENT_DATA_BYTES = 200_000;
+
+// Longest an attribution lookup's body may take after its headers arrived.
+const LOOKUP_BODY_LIMIT_MS = 30_000;
 
 /**
  * The platform-specific half of the SDK, injected by each entry point: the bare React
@@ -823,7 +827,8 @@ export class DatalyrSDKCore {
       // connection mid-body, truncated/HTML 200) would otherwise permanently suppress this
       // once-per-install lookup. On parse failure the catch logs and leaves checked unset,
       // so the next identify(email) retries.
-      const result = await response.json() as { found: boolean; attribution?: any };
+      const result = await withTimeLimit<{ found: boolean; attribution?: any }>(
+        response.json(), LOOKUP_BODY_LIMIT_MS, 'Reading the web attribution answer');
 
       // Definitive 200 answer (found or not) — record it so repeated identify(email)
       // calls don't re-run this immutable, install-time lookup. (Capped to bound
@@ -1038,11 +1043,12 @@ export class DatalyrSDKCore {
       // Parse BEFORE marking resolved (same ordering as the email path): a truncated body
       // or an HTML error page served as 200 is not an answer, and must not burn the
       // install's one shot at the bridge.
-      result = await response.json() as { found: boolean; attribution?: any; reason?: string; window_minutes?: number; [key: string]: any };
+      // Bounded: app_install waits for this lookup.
+      result = await withTimeLimit(response.json(), LOOKUP_BODY_LIMIT_MS, 'Reading the install lookup answer');
     } catch (error) {
       errorLog('Deferred attribution lookup returned an unparseable body — retrying on a later launch', error as Error);
       await report(false, 'request_failed', {
-        error_class: 'decode',
+        error_class: error instanceof TimeLimitError ? 'timeout' : 'decode',
         elapsed_ms: Date.now() - sent.startedAt,
       });
       return;
@@ -2287,16 +2293,22 @@ export class DatalyrSDKCore {
 
       // Update event queue with current network status
       this.state.isOnline = networkStatusManager.isOnline();
-      this.eventQueue.setOnlineStatus(this.state.isOnline);
+      this.eventQueue.setOnlineStatus(networkStatusManager.getState().isConnected);
 
       // Subscribe to network changes
       this.networkStatusUnsubscribe = networkStatusManager.subscribe((state) => {
         const isOnline = state.isConnected && (state.isInternetReachable !== false);
+        const wasOnline = this.state.isOnline;
         this.state.isOnline = isOnline;
-        this.eventQueue.setOnlineStatus(isOnline);
+        // Only a missing connection stops sending. "Not reachable" is a guess: the phone asks
+        // one test address, which some networks and countries block while DATALYR works. A
+        // send that does fail backs off (up to 5 minutes) and keeps its event.
+        const wasConnected = this.eventQueue.getStats().isOnline;
+        this.eventQueue.setOnlineStatus(state.isConnected);
+        if (isOnline && !wasOnline && wasConnected) this.eventQueue.networkRestored();
 
         // Track network status change event (only if SDK is fully initialized)
-        if (this.state.initialized) {
+        if (this.state.initialized && isOnline !== wasOnline) {
           this.track('$network_status_change', {
             is_online: isOnline,
             network_type: state.type,

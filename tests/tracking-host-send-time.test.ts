@@ -32,6 +32,7 @@ jest.mock('expo-network', () => ({
   getNetworkStateAsync: async () => ({ type: 'WIFI', isConnected: true }),
 }), { virtual: true });
 
+import { flushAll } from './fixtures/flush-all';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, Platform } from 'react-native';
 import { EventQueue } from '../src/event-queue';
@@ -310,6 +311,7 @@ describe.each(sdkVariants)('%s SDK', (_variant, createSDK) => {
 
   const init = async (sdk: any) => {
     await sdk.initialize({ apiKey: 'dk_test', flushInterval: 999999, enableAutoEvents: false, enableWebToAppAttribution: false });
+    await flushAll(sdk); // the start-up events
   };
 
   test('iOS: event built while authorized, tracking turned off before the send → ingest without the IDFA', async () => {

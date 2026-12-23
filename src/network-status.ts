@@ -94,7 +94,10 @@ class NetworkStatusManager {
     // The queue consumer derives online from both fields, so a reachability-only flip
     // (captive portal, WiFi-without-internet) must notify too — otherwise the queue gets
     // stuck offline (events evict to dead-letter) or stuck online (events burn to dead-letter).
+    // A change of isConnected alone (unreachable -> disconnected) notifies as well: the queue
+    // stops only without a connection.
     const wasOnline = this.deriveOnline(this.state);
+    const wasConnected = this.state.isConnected;
 
     this.state = {
       isConnected: netState.isConnected ?? true,
@@ -102,7 +105,7 @@ class NetworkStatusManager {
       type: this.mapNetInfoType(netState.type),
     };
 
-    if (wasOnline !== this.deriveOnline(this.state)) {
+    if (wasOnline !== this.deriveOnline(this.state) || wasConnected !== this.state.isConnected) {
       debugLog(`Network status changed: ${this.isOnline() ? 'online' : 'offline'} (${this.state.type})`);
       this.notifyListeners();
     }
@@ -163,6 +166,7 @@ class NetworkStatusManager {
   private updateStateFromExpoNetwork(networkState: any): void {
     // Notify on DERIVED online-ness change (see updateStateFromNetInfo).
     const wasOnline = this.deriveOnline(this.state);
+    const wasConnected = this.state.isConnected;
 
     this.state = {
       isConnected: networkState.isConnected ?? true,
@@ -170,7 +174,7 @@ class NetworkStatusManager {
       type: this.mapExpoNetworkType(networkState.type),
     };
 
-    if (wasOnline !== this.deriveOnline(this.state)) {
+    if (wasOnline !== this.deriveOnline(this.state) || wasConnected !== this.state.isConnected) {
       debugLog(`Network status changed: ${this.isOnline() ? 'online' : 'offline'} (${this.state.type})`);
       this.notifyListeners();
     }
