@@ -11,9 +11,8 @@
  *   trackCompleteRegistration method                  registration_method
  *   trackSearch               query / result_ids      search_string / content_ids
  *
- * The server-side postback `fromAny()` mapping reads the Meta-canonical name FIRST and the
- * legacy name as a fallback (e.g. `['content_ids', 'product_ids']`, `['search_string',
- * 'query']`), so neither build was broken on the wire — but two builds produced two shapes,
+ * The server reads the Meta-canonical name FIRST and the legacy name as a fallback (e.g.
+ * `content_ids`, then `product_ids`), so neither build was broken on the wire — but two builds produced two shapes,
  * so a merchant dashboard / conversion-rule keyed on one spelling only saw half its traffic,
  * and Meta/TikTok/Snap custom_data forwarding differed by platform build.
  *

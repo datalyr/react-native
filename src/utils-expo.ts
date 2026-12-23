@@ -181,7 +181,7 @@ const fetchDeviceInfoInternal = async (): Promise<DeviceInfo> => {
     try {
       const opts = Intl.DateTimeFormat().resolvedOptions();
       // Real runtime locale (was hardcoded 'en-US', which fabricated country='US' on
-      // every event and overrode accurate Cloudflare geo for Meta CAPI matching).
+      // every event and overrode the accurate country the server knows, for Meta CAPI matching).
       fallbackLocale = opts.locale || undefined;
       fallbackTimezone = opts.timeZone || 'UTC';
     } catch {
@@ -343,7 +343,7 @@ export const rotateAnonymousId = async (): Promise<string> => {
 };
 
 /**
- * Rotate the persistent visitor ID (logout) — see utils.ts for the full rationale (9.C.1:
+ * Rotate the persistent visitor ID (logout) — see utils.ts for the full rationale:
  * visitorId rides every event, so keeping it stitches the next user to the previous
  * user's history). JSON-encoded via Storage to match THIS file's getOrCreateVisitorId.
  */

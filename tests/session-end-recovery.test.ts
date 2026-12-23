@@ -1,10 +1,4 @@
-// RN-21 — a session that already ended must report that it ended.
-//
-// Measured 2026-07-25: only **7.3%** of mobile sessions ever emitted
-// `session_end` (ws 0980fb33: 106,913 session_start vs 7,782 session_end over 7
-// days; 2.6–7.2% on the other three workspaces). Session duration was therefore
-// uncomputable for ~93% of sessions, and `session_end` is a customer-facing
-// metric — it is listed in lib/reports/metric-catalog.ts.
+// A session that already ended must report that it ended.
 //
 // Cause: `handleSessionTimeout`'s timer only runs while the app is alive, and
 // `handleAppForeground`'s end-and-restart path only runs if the user comes back.
@@ -28,7 +22,7 @@ beforeEach(async () => {
   await (AsyncStorage as any).clear();
 });
 
-describe('RN-21 — session_end recovery at launch', () => {
+describe('session_end recovery at launch', () => {
   it('emits session_end for a session abandoned by an app kill', async () => {
     const tracked: Tracked[] = [];
     const startedAt = Date.now() - 90 * 60 * 1000; // 90 min ago

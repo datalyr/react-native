@@ -385,7 +385,7 @@ describe('alart is not spread onto every event', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Journey touch is recorded only for FRESH attribution (port of iOS FSR-34)
+// Journey touch is recorded only for FRESH attribution (as in the iOS SDK)
 // ---------------------------------------------------------------------------
 describe('capture-time stamp', () => {
   test('a deep link and a web merge stamp attribution_captured_at', async () => {

@@ -27,9 +27,8 @@ export const SDK_VERSION = '1.10.0';
 
 /**
  * Library identifier sent as `context.library`. Server-side platform detection
- * keys on this exact string (`detectSource` in the ingest worker maps
- * `@datalyr/react-native` → `source: 'mobile_app'`), so it must not change
- * without a coordinated server change. Note the Expo build ships under this
+ * keys on this exact string, so it must not change without a coordinated server
+ * change. Note the Expo build ships under this
  * same name and is distinguished by `sdk_variant: 'expo'` in the payload.
  */
 export const SDK_LIBRARY_NAME = '@datalyr/react-native';

@@ -4,7 +4,7 @@ import { withTimeLimit } from '../time-limit';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sdkDebugLog } from '../debug-log';
 
-// 9.C.2: persisted SKAN high-water state (cross-launch monotonic guard). SKAN 4 accepts
+// persisted SKAN high-water state (cross-launch monotonic guard). SKAN 4 accepts
 // DECREASING conversion values, so an unguarded low-funnel event after a high-funnel one
 // (view_content after begin_checkout) silently downgrades the postback the ad platform
 // receives. Keys mirror the iOS SDK's UnifiedAttributionTracker (datalyr_skan_high_*),
@@ -127,7 +127,7 @@ if (Platform.OS === 'ios') {
 export class SKAdNetworkBridge {
   private static _isSKAN4Available: boolean | null = null;
 
-  // 9.C.2: serializes guard→send→commit (and reset) so two concurrent updates can't both
+  // serializes guard→send→commit (and reset) so two concurrent updates can't both
   // pass the comparison against the same stale high-water and both send.
   private static highWaterChain: Promise<unknown> = Promise.resolve();
 
@@ -249,7 +249,7 @@ export class SKAdNetworkBridge {
    * SKAN 4.0 - Update postback conversion value with coarse value and lock window
    * Falls back to SKAN 3.0 on iOS 14.0-16.0
    *
-   * 9.C.2: guarded by a PERSISTED monotonic high-water mark (AsyncStorage — survives app
+   * guarded by a PERSISTED monotonic high-water mark (AsyncStorage — survives app
    * restarts). Only strictly-higher values are sent; the high-water commits AFTER a
    * successful native send (a failed send leaves it unchanged so a retry can succeed),
    * and a persisted window-lock is honored across launches. reset() clears the state via

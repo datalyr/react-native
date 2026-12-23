@@ -140,14 +140,11 @@ const OTHER_OS_SCRIPT: Step[] = [
 //
 // - currency: bare sends 'USD' when trackAddToCart / trackInitiateCheckout get no
 //   currency; Expo sends none. A client-side 'USD' overrides a conversion rule's own
-//   currency on the server (postback/core/conversion-currency.js), so Expo keeps
-//   leaving it out.
+//   currency on the server, so Expo keeps leaving it out.
 // - platform: bare sends any Platform.OS other than ios/android as 'android'; Expo
 //   sends it as is. On the server 'android' makes macOS/Windows/web events Android app
-//   events for Meta, blocks iOS rules and inflates Android installs
-//   (postback/platforms/meta.js, core/event-scope.js, ingest/index.js), so Expo keeps
+//   events for Meta, blocks iOS rules and inflates Android installs, so Expo keeps
 //   the real value.
-// Whether the bare build should match Expo on both is a separate, owner-level decision.
 const CURRENCY_DEFAULT: Drift[] = [
   { path: '[0].body.properties.currency', bare: 'USD', expo: undefined },
 ];

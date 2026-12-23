@@ -1,5 +1,4 @@
-// KNOWN_EXTERNAL_NAMESPACES must equal the server's list in
-// datalyr-v2/infra/cloudflare/lib/person-contract.js. If this test fails because the
+// KNOWN_EXTERNAL_NAMESPACES must equal the server's list. If this test fails because the
 // server added a namespace, update src/provider-namespaces.ts AND this list together.
 
 jest.mock('expo-application', () => ({

@@ -1,4 +1,4 @@
-// Runtime tests for the FULL_STACK_REVIEW_2026-06-10 RN/Expo fixes (FSR-8..FSR-98).
+// Query strings, attribution merge, reset, retries, dead letters, sessions and identity.
 // Exercises the REAL SDK source (utils, attribution, journey, event-queue, http-client,
 // network-status, auto-events) under node with RN native modules mocked.
 import { flushAll } from './fixtures/flush-all';
@@ -43,9 +43,9 @@ const makePayload = (name: string, extra: Partial<EventPayload> = {}): EventPayl
 beforeEach(async () => { await (AsyncStorage as any).clear(); });
 
 // ---------------------------------------------------------------------------
-// FSR-8 — dependency-free query-string parser (RN URL/URLSearchParams throw stubs)
+// dependency-free query-string parser (RN URL/URLSearchParams throw stubs)
 // ---------------------------------------------------------------------------
-describe('FSR-8 parseQueryString', () => {
+describe('parseQueryString', () => {
   test('extracts attribution params from a deep link query + fragment', () => {
     const p = parseQueryString('myapp://open?lyr=ABC&fbclid=fb_1&utm_source=meta#gclid=g_1');
     expect(p.lyr).toBe('ABC');
@@ -95,9 +95,9 @@ describe('FSR-8 parseQueryString', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-37 — mergeWebAttribution gap-fills gbraid/wbraid/fbp/fbc and persists
+// mergeWebAttribution gap-fills gbraid/wbraid/fbp/fbc and persists
 // ---------------------------------------------------------------------------
-describe('FSR-37 mergeWebAttribution', () => {
+describe('mergeWebAttribution', () => {
   test('merges gbraid/wbraid/fbp/fbc/lyr and awaits the save', async () => {
     const mgr = new AttributionManager();
     await mgr.mergeWebAttribution({
@@ -129,9 +129,9 @@ describe('FSR-37 mergeWebAttribution', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-44 — journey records click-id-only attribution
+// journey records click-id-only attribution
 // ---------------------------------------------------------------------------
-describe('FSR-44 journey click-id gate', () => {
+describe('journey click-id gate', () => {
   test('records first/last touch for a click-id-only deep link (no source/campaign)', async () => {
     const jm = new JourneyManager();
     await jm.initialize();
@@ -153,9 +153,9 @@ describe('FSR-44 journey click-id gate', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-41 — reset() rotates anonymousId + forces a new session
+// reset() rotates anonymousId + forces a new session
 // ---------------------------------------------------------------------------
-describe('FSR-41 reset helpers', () => {
+describe('reset helpers', () => {
   test('rotateAnonymousId generates+persists a fresh anon id', async () => {
     // The SDK reads anonymousId via raw AsyncStorage (getOrCreateAnonymousId), so
     // rotateAnonymousId persists via raw AsyncStorage too — read it the same way.
@@ -175,9 +175,9 @@ describe('FSR-41 reset helpers', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-45 — device-info fallback uses real locale + a STABLE persisted deviceId
+// device-info fallback uses real locale + a STABLE persisted deviceId
 // ---------------------------------------------------------------------------
-describe('FSR-45 device-info fallback', () => {
+describe('device-info fallback', () => {
   test('fallback locale is the runtime locale (not hardcoded en-US) and deviceId is stable', async () => {
     clearDeviceInfoCache();
     const a = await getDeviceInfo();
@@ -193,9 +193,9 @@ describe('FSR-45 device-info fallback', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-42 — 429/408 are retryable; Retry-After honored
+// 429/408 are retryable; Retry-After honored
 // ---------------------------------------------------------------------------
-describe('FSR-42 429/408 retryable', () => {
+describe('429/408 retryable', () => {
   const client = new HttpClient('https://ingest.datalyr.com/track',
     { apiKey: 'dk', useServerTracking: true, maxRetries: 3, retryDelay: 1 } as any);
 
@@ -219,9 +219,9 @@ describe('FSR-42 429/408 retryable', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-12 — network manager notifies on DERIVED isOnline change (reachability-only)
+// network manager notifies on DERIVED isOnline change (reachability-only)
 // ---------------------------------------------------------------------------
-describe('FSR-12 network notify on derived isOnline', () => {
+describe('network notify on derived isOnline', () => {
   test('reachability-only false→true (isConnected unchanged) notifies listeners', () => {
     const calls: boolean[] = [];
     const unsub = networkStatusManager.subscribe((s) =>
@@ -240,7 +240,7 @@ describe('FSR-12 network notify on derived isOnline', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-11 / FSR-96 / FSR-97 — dead-letter replay, drain progress, corrupt-entry safety
+// dead-letter replay, drain progress, corrupt-entry safety
 // ---------------------------------------------------------------------------
 class FakeHttp {
   mode: 'ok' | 'fail' = 'ok';
@@ -250,7 +250,7 @@ class FakeHttp {
   }
 }
 
-describe('FSR-11 dead-letter replay', () => {
+describe('dead-letter replay', () => {
   test('replays dead-lettered events on init (retryCount reset, bounded by replayCount)', async () => {
     // Seed a dead-letter store with one event.
     await Storage.setItem(STORAGE_KEYS.DEAD_LETTER_QUEUE, [
@@ -279,7 +279,7 @@ describe('FSR-11 dead-letter replay', () => {
   });
 });
 
-describe('FSR-97 corrupt queue entry is filtered, not jamming the head', () => {
+describe('corrupt queue entry is filtered, not jamming the head', () => {
   test('null / payload-less persisted entries are dropped on load', async () => {
     await Storage.setItem(STORAGE_KEYS.EVENT_QUEUE, [
       null,
@@ -296,7 +296,7 @@ describe('FSR-97 corrupt queue entry is filtered, not jamming the head', () => {
   });
 });
 
-describe('FSR-96 drain progresses by removals, not total length', () => {
+describe('drain progresses by removals, not total length', () => {
   test('a concurrent enqueue mid-drain does not abort the drain', async () => {
     const http = new FakeHttp(); // all ok
     const q = new EventQueue(http as any, { maxQueueSize: 100, batchSize: 10, flushInterval: 999999, maxRetryCount: 3 });
@@ -312,9 +312,9 @@ describe('FSR-96 drain progresses by removals, not total length', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-38 / FSR-39 — session id unification + duration/events correctness
+// session id unification + duration/events correctness
 // ---------------------------------------------------------------------------
-describe('FSR-38/39 auto-events sessions', () => {
+describe('auto-events sessions', () => {
   test('session_start uses the canonical session id from the getter', async () => {
     const events: Array<{ name: string; props: any }> = [];
     const track = async (name: string, props: any) => { events.push({ name, props }); };
@@ -357,9 +357,9 @@ async function resetSingletons() {
 }
 
 // ---------------------------------------------------------------------------
-// FSR-9 — destroy() → initialize() → track() works (no permanent brick)
+// destroy() → initialize() → track() works (no permanent brick)
 // ---------------------------------------------------------------------------
-describe('FSR-9 destroy→initialize lifecycle', () => {
+describe('destroy→initialize lifecycle', () => {
   beforeEach(resetSingletons);
 
   test('SDK re-initializes after destroy() and tracks again', async () => {
@@ -384,9 +384,9 @@ describe('FSR-9 destroy→initialize lifecycle', () => {
 });
 
 // ---------------------------------------------------------------------------
-// FSR-10 / FSR-40 — $alias carries the NEW userId and a truthy previousId
+// $alias carries the NEW userId and a truthy previousId
 // ---------------------------------------------------------------------------
-describe('FSR-10/40 $alias identity correctness', () => {
+describe('$alias identity correctness', () => {
   beforeEach(resetSingletons);
 
   test('$alias userId is the NEW id even when a previous user is identified', async () => {
@@ -401,7 +401,7 @@ describe('FSR-10/40 $alias identity correctness', () => {
 
     const aliasBody = sentBodies.find((b) => b?.event === '$alias');
     expect(aliasBody).toBeTruthy();
-    // ingest's link builder reads ed.userId (camelCase). It MUST be the NEW id, not OLD.
+    // The server links by userId. It MUST be the NEW id, not OLD.
     expect(aliasBody.properties.userId).toBe('NEW_USER');
     // previousId must be truthy (server drops the link otherwise).
     expect(aliasBody.properties.previousId).toBeTruthy();
@@ -419,16 +419,16 @@ describe('FSR-10/40 $alias identity correctness', () => {
     const aliasBody = sentBodies.find((b) => b?.event === '$alias');
     expect(aliasBody).toBeTruthy();
     expect(aliasBody.properties.userId).toBe('NEW_USER_2');
-    // FSR-40: createEventPayload backfills previousId from state.visitorId at payload time.
+    // createEventPayload backfills previousId from state.visitorId at payload time.
     expect(aliasBody.properties.previousId).toBeTruthy();
     sdk.destroy();
   });
 });
 
 // ---------------------------------------------------------------------------
-// FSR-85 — caller-supplied event fields WIN over persisted attribution
+// caller-supplied event fields WIN over persisted attribution
 // ---------------------------------------------------------------------------
-describe('FSR-85 caller fields win over persisted attribution', () => {
+describe('caller fields win over persisted attribution', () => {
   beforeEach(resetSingletons);
 
   test("track('purchase', { utm_source }) is not clobbered by persisted install attribution", async () => {

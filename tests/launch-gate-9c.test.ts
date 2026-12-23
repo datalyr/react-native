@@ -1,5 +1,4 @@
-// Runtime tests for the v2 launch-gate RN fixes 9.C.1 (reset() cross-user attribution /
-// SKAN bleed) and 9.C.2 (persisted monotonic SKAN high-water guard). Exercises the REAL
+// reset() on a shared device, and the persisted SKAdNetwork high-water guard. Exercises the REAL
 // SDK source under node with RN native modules mocked (see jest.config.js).
 import { flushAll } from './fixtures/flush-all';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -45,9 +44,9 @@ beforeEach(async () => {
 });
 
 // ---------------------------------------------------------------------------
-// 9.C.2 — persisted monotonic SKAN high-water guard
+// persisted monotonic SKAN high-water guard
 // ---------------------------------------------------------------------------
-describe('9.C.2 SKAN high-water guard', () => {
+describe('SKAN high-water guard', () => {
   test('a lower fine value after a higher one is suppressed (SKAN 4 allows decreases)', async () => {
     // begin_checkout-class value sends...
     expect(await SKAdNetworkBridge.applyHighWaterForTest(skan(20, 'medium'))).toBe(true);
@@ -100,9 +99,9 @@ describe('9.C.2 SKAN high-water guard', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 9.C.1 — reset() clears attribution + rotates visitorId + SKAN state + marker
+// reset() clears attribution + rotates visitorId + SKAN state + marker
 // ---------------------------------------------------------------------------
-describe('9.C.1 reset() cross-user bleed', () => {
+describe('reset() cross-user bleed', () => {
   test('reset clears attribution, rotates visitor id, drops SKAN + web-checked marker, keeps install marker', async () => {
     installFetchCapture();
     const sdk = new DatalyrSDK();
@@ -180,12 +179,12 @@ describe('9.C.1 reset() cross-user bleed', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 9.C.2 — REAL send path with a native module present (jest's default mapping
+// REAL send path with a native module present (jest's default mapping
 // simulates the no-native world, so this isolates the registry and injects a
 // succeeding native module + a device store that outlives "relaunches").
 // Keep this describe LAST in the file: it calls jest.resetModules().
 // ---------------------------------------------------------------------------
-describe('9.C.2 real updatePostbackConversionValue path (native present)', () => {
+describe('real updatePostbackConversionValue path (native present)', () => {
   test('only increasing values reach the native layer; high-water survives relaunch; reset reopens the window', async () => {
     const device = new Map<string, string>(); // AsyncStorage — persists across relaunches
     const sentToNative: number[] = [];
@@ -274,7 +273,7 @@ describe('TR-20 event-name normalization + fleet-charset validation', () => {
     expect(validateEventName('emoji_🎉')).toBe(false); // raw name still invalid (normalize fixes it)
   });
 
-  // Track-3 review P2: previously-valid names must be NORMALIZED, not silently dropped on
+  // Previously-valid names must be NORMALIZED, not silently dropped on
   // upgrade; the charset now matches iOS's Unicode alphanumerics.
   test('punctuation (colon/slash) normalizes to underscore instead of dropping', () => {
     expect(normalizeEventName('checkout:step_1')).toBe('checkout_step_1');
@@ -294,7 +293,7 @@ describe('TR-20 event-name normalization + fleet-charset validation', () => {
 // TR-20(c) / A3-14c: e-commerce property builders are a SINGLE shared module
 // imported by BOTH bare + Expo, so the two entry points emit one shape. Each
 // builder emits the canonical Meta key AND the legacy alias (emit-both, like
-// the web SDK's utm_* / FSR-13) so dashboards keyed on either spelling work.
+// the web SDK's utm_*) so dashboards keyed on either spelling work.
 // ---------------------------------------------------------------------------
 describe('TR-20c shared e-commerce property builders (bare/Expo parity)', () => {
   test('addToCart emits content_id/content_name (canonical) + product_id/product_name (alias)', () => {

@@ -1,15 +1,13 @@
-// FX-047 piece 1 (React Native): events survive temporary errors.
+// Events survive temporary errors.
 //
-// What ingest's /track answers mean (pinned in the monorepo at
-// infra/cloudflare/tests/ingest-answer-contract.test.js, commit 2bf7c1af5):
+// What the server's answers mean:
 //   200            stored (a repeat eventId also answers 200, success:false "Duplicate")
-//   204, no body   filtered on purpose (IP blocklist) — accepted, must not be re-sent
+//   204, no body   accepted, nothing stored, must not be re-sent
 //   400            missing event/identity, unreadable body — final
 //   401            key refused — the SDK's existing 10-minute hold, then dead-letter
 //   413            too large — parked permanently (existing)
 //   429            over the rate limit, Retry-After: 1 (or 60) — try again
-//   500            queue outage, dedup claim released so the retry is not a duplicate
-//   503            ingest's own fault, Retry-After: 5 — try again
+//   500, 503       the server's own fault, with or without Retry-After — try again
 // So: any 2xx is success; 5xx, 429, 408, a timeout or a network error keep the event
 // (same eventId, no retry budget spent) and back off, honouring Retry-After; only a final
 // 4xx drops it; every event the SDK gives up on is counted.

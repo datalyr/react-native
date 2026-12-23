@@ -177,9 +177,9 @@ for (const [variant, createSDK] of variants) {
       expect(markerWrites).toBeGreaterThan(0);
     });
 
-    it('a stored class is reused after a kill before app_install was queued (fixes the RN-24 race)', async () => {
+    it('a stored class is reused after a kill before app_install was queued', async () => {
       // The killed launch classified "new" and created its ids; a fresh read would now
-      // see those ids (RN-24) and files from that run.
+      // see those ids and files from that run.
       await AsyncStorage.setItem(INSTALL_CLASS_KEY, JSON.stringify({ install_type: 'new', detection_method: 'app_transaction' }));
       await AsyncStorage.setItem('@datalyr/visitor_id', 'visitor-from-the-killed-launch');
       signals = { ranBefore: true, bundleNewerThanContainer: true };
