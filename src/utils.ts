@@ -25,6 +25,8 @@ export const STORAGE_KEYS = {
   // in utils.ts and utils-expo.ts (both builds share one AsyncStorage namespace).
   USER_ID_PROVISIONAL: '@datalyr/user_id_provisional',
   EVENT_QUEUE: '@datalyr/event_queue',
+  // The queue's further pages, when it holds more than one (see QueueStore).
+  EVENT_QUEUE_PAGES: '@datalyr/event_queue_pages',
   DEAD_LETTER_QUEUE: '@datalyr/dead_letter_queue',  // capped store for events that exhausted retries (vs silent drop)
   // Persisted count of events the SDK gave up on, by reason (queue/dead-letter caps,
   // final 4xx refusals, expired dead letters). See EventQueue.countDropped().
@@ -678,7 +680,9 @@ export const Storage = {
   
   async clear(): Promise<void> {
     try {
-      const keys = Object.values(STORAGE_KEYS);
+      const keys: string[] = Object.values(STORAGE_KEYS);
+      const pages = await Storage.getItem<number[]>(STORAGE_KEYS.EVENT_QUEUE_PAGES);
+      if (Array.isArray(pages)) keys.push(...pages.map((page) => `${STORAGE_KEYS.EVENT_QUEUE}:${page}`));
       await AsyncStorage.multiRemove(keys);
     } catch (error) {
       errorLog('Failed to clear storage:', error as Error);

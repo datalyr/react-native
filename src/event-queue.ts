@@ -1,15 +1,46 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { EventPayload, QueuedEvent } from './types';
-import { Storage, STORAGE_KEYS, debugLog, errorLog } from './utils';
+import { STORAGE_KEYS, debugLog, errorLog } from './utils';
 import { HttpClient } from './http-client';
+import { QueueStore, readStoredList } from './queue-store';
 
 /** Why the SDK gave up on an event. Every such event is counted (getStats().dropped). */
 export type DropReason =
   | 'rejected'            // the server refused it for good (a final 4xx)
-  | 'dead_letter_full'    // the capped dead-letter store pushed out its oldest entry
+  | 'dead_letter_full'    // the capped dead-letter store had no room left
   | 'dead_letter_expired';// replayed too often, or older than 7 days, in the dead-letter store
 
+type DropCounts = Partial<Record<DropReason, number>>;
+
+const addCounts = (a: DropCounts, b: DropCounts): DropCounts => {
+  const sum = { ...a };
+  for (const reason of Object.keys(b) as DropReason[]) sum[reason] = (sum[reason] || 0) + (b[reason] || 0);
+  return sum;
+};
+
+/** Rejects when they cannot be read now, unlike Storage.getItem(): writing would reset them. */
+async function storedCounts(): Promise<DropCounts> {
+  const key = STORAGE_KEYS.DROPPED_EVENT_COUNTS;
+  const text = await AsyncStorage.getItem(key).catch(() => AsyncStorage.getItem(key));
+  try {
+    const counts = JSON.parse(text || '{}');
+    return counts && typeof counts === 'object' ? counts : {};
+  } catch {
+    return {}; // damaged
+  }
+}
+
+/** Events kept for sending when the app sets no maxQueueSize; the same as the iOS SDK. */
+export const DEFAULT_MAX_QUEUE_SIZE = 1000;
+/**
+ * Bytes the queue may hold whatever its event count: Android gives an app's whole
+ * AsyncStorage 6 MB by default, and the host app needs that too.
+ */
+export const MAX_QUEUE_BYTES = 2_000_000;
 /** Entries kept in the dead-letter store; older ones are pushed out (and counted). */
 export const DEAD_LETTER_CAP = 100;
+/** Bytes in the dead-letter store: one stored value, which Android reads up to 2 MB. */
+export const DEAD_LETTER_MAX_BYTES = 500_000;
 /** Backoff after a temporary failure (5xx, 503, 429, 408, timeout, network): base, cap. */
 export const TRANSIENT_BACKOFF_BASE_MS = 5000;
 export const TRANSIENT_BACKOFF_MAX_MS = 5 * 60 * 1000;
@@ -27,6 +58,24 @@ export const TRACKING_HOST_FALLBACK_AFTER = 2;
  * the normal host (without the IDFA) for this long; then the tracking host is tried again.
  */
 export const TRACKING_HOST_COOL_DOWN_MS = 10 * 60 * 1000;
+
+/** Event names, or parts of them, that a full queue gives up last. */
+const KEEP_NAMES = ['purchase', 'subscribe', 'checkout', 'install', '$identify', '$alias'];
+const KEEP_FIELDS = ['value', 'revenue', 'amount', 'price'];
+
+/**
+ * Installs, revenue events and identity events outlive ordinary events when a queue or the
+ * dead-letter store is full. The iOS SDK protects the same events, except the identity ones.
+ */
+const isKeptLongest = (event: QueuedEvent): boolean => {
+  const name = event.payload.eventName.toLowerCase();
+  if (KEEP_NAMES.some((part) => name.includes(part))) return true;
+  const data = event.payload.eventData as Record<string, unknown> | undefined;
+  return !!data && KEEP_FIELDS.some((field) => data[field] != null);
+};
+
+/** Stored data can be damaged or from another version; such an entry would jam the queue. */
+const isUsable = (e: QueuedEvent | null): e is QueuedEvent => typeof e?.payload?.eventName === 'string';
 
 interface QueueConfig {
   maxQueueSize: number;
@@ -52,6 +101,18 @@ export class EventQueue {
   // Settles once the stored events have been merged in. Nothing is written before that,
   // or an event tracked during start-up would replace the stored backlog.
   private loading: Promise<void>;
+  // The load found events that only the previous queue's memory held.
+  private takenOver = false;
+  // clear() ran while the stored events were still being read.
+  private discardStored = false;
+  private store = new QueueStore(() => this.eventsToStore());
+  // The event being sent right now: never the one to make room.
+  private sending: QueuedEvent | null = null;
+  // Events on their way to the dead-letter store, written together. Until that is done they
+  // are stored with the queue.
+  private toDeadLetter: QueuedEvent[] = [];
+  // The dead-letter store holds events that only had to make room.
+  private evictedWaiting = false;
   // Temporary-failure backoff: no send before this time; how many failures in a row.
   private retryNotBefore: number = 0;
   private backoffStartedAt: number = 0;
@@ -59,38 +120,44 @@ export class EventQueue {
   // Serialises updates of the persisted drop counter.
   private dropCountWrite: Promise<void> = Promise.resolve();
   // Serialises every read-modify-write of the dead-letter store (deadLetter, replay), so
-  // un-awaited track() calls cannot overwrite each other's entries.
-  private deadLetterChain: Promise<void> = Promise.resolve();
-  private droppedCounts: Partial<Record<DropReason, number>> = {};
+  // un-awaited track() calls cannot overwrite each other's entries. One for all queues: a
+  // destroyed one may still be parking an event while the next replays the same store.
+  private static deadLetterChain: Promise<void> = Promise.resolve();
+  private droppedCounts: DropCounts = {};
+  // Counted, but not stored yet.
+  private uncounted: DropCounts = {};
 
   constructor(httpClient: HttpClient, config: QueueConfig) {
     this.httpClient = httpClient;
     this.config = config;
+    const previous = EventQueue.latest;
     EventQueue.latest = this;
-    this.loading = this.loadStoredEvents();
+    this.loading = this.loadStoredEvents(previous);
     void this.initializeQueue();
   }
 
   /** Merge the events stored by the previous launch in front of the ones already queued. */
-  private async loadStoredEvents(): Promise<void> {
+  private async loadStoredEvents(previous: EventQueue | null): Promise<void> {
     try {
-      const persistedQueue = await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.EVENT_QUEUE);
-      // A newer queue owns the stored events: it loads them itself.
-      if (EventQueue.latest !== this) return;
-      if (!persistedQueue || !Array.isArray(persistedQueue)) return;
-      // Filter out corrupted entries (null / missing payload / no eventName) — a partial
-      // write or cross-version schema drift would otherwise throw inside processQueue's
-      // catch handler and jam the queue head every cycle (head-of-line blockage).
-      const loaded = persistedQueue.filter(
-        (e) => e && e.payload && typeof e.payload.eventName === 'string'
-      );
-      if (loaded.length !== persistedQueue.length) {
-        errorLog(`Dropped ${persistedQueue.length - loaded.length} corrupted queue entr(ies) on load`);
+      // The queue before this one may still be reading or writing the same keys.
+      if (previous) {
+        await previous.loading;
+        await previous.store.settled();
       }
+      let loaded = await this.store.load();
+      // What the previous queue holds and storage does not: it had no time to store it, or the
+      // app cleared AsyncStorage. The previous queue may not write any more.
+      const stored = new Set(loaded.map((e) => e.payload.eventId));
+      const held = this.store.hasUnread() ? previous?.store.unsaved() : previous?.eventsToStore();
+      let unstored = (held ?? []).filter((e) => !stored.has(e.payload.eventId));
+      if (this.discardStored) loaded = unstored = [];
+      // A newer queue owns the stored events and loads them itself; it finds the others here.
+      if (this.destroyed && EventQueue.latest !== this) loaded = [];
+      this.takenOver = unstored.length > 0;
       // Prepend: events enqueued while this load was in flight (pre-init replay,
       // app_install) must survive, and the persisted backlog is older.
       const inFlight = new Set(this.queue.map((e) => e.payload.eventId));
-      this.queue = [...loaded.filter((e) => !inFlight.has(e.payload.eventId)), ...this.queue];
+      this.queue = [...[...loaded, ...unstored].filter((e) => !inFlight.has(e.payload.eventId)), ...this.queue];
       debugLog(`Loaded ${this.queue.length} events from storage`);
     } catch (error) {
       errorLog('Failed to load the stored events:', error as Error);
@@ -107,10 +174,11 @@ export class EventQueue {
       // teardown race). Bail so it can't restart the flush timer and send leftover events
       // through an empty-key client.
       if (this.destroyed) return;
+      if (this.takenOver) await this.persistQueue();
 
       try {
-        const counts = await Storage.getItem<Partial<Record<DropReason, number>>>(STORAGE_KEYS.DROPPED_EVENT_COUNTS);
-        if (counts && typeof counts === 'object') this.droppedCounts = { ...counts, ...this.droppedCounts };
+        await this.dropCountWrite;
+        this.droppedCounts = addCounts(await storedCounts(), this.uncounted);
       } catch {
         // Counts are diagnostics; a read failure must not stop the queue.
       }
@@ -138,67 +206,94 @@ export class EventQueue {
    * events that exhaust MAX_REPLAYS or exceed MAX_DEAD_LETTER_AGE_MS are dropped for good
    * (genuinely undeliverable), so this can't loop a permanently-bad event forever.
    */
-  private replayDeadLetter(): Promise<void> {
-    return this.serialDeadLetter(() => this.replayDeadLetterNow());
+  private replayDeadLetter(evictedOnly = false): Promise<void> {
+    return this.serialDeadLetter(() => this.replayDeadLetterNow(evictedOnly));
   }
 
   /** Run one dead-letter store operation after every earlier one has finished. */
   private serialDeadLetter(op: () => Promise<void>): Promise<void> {
-    const run = this.deadLetterChain.then(op, op);
-    this.deadLetterChain = run.catch(() => undefined);
+    const run = EventQueue.deadLetterChain.then(op, op);
+    EventQueue.deadLetterChain = run.catch(() => undefined);
     return run;
   }
 
-  private async replayDeadLetterNow(): Promise<void> {
+  private async replayDeadLetterNow(evictedOnly: boolean): Promise<void> {
     if (this.destroyed) return;
     const MAX_REPLAYS = 3;
     const MAX_DEAD_LETTER_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
     try {
-      const stored = (await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.DEAD_LETTER_QUEUE)) || [];
-      if (!Array.isArray(stored) || stored.length === 0) return;
+      await this.writeDeadLetters();
+      const unwritten = this.toDeadLetter; // empty unless that write failed
+      const stored = [...await this.storedDeadLetters(), ...unwritten];
+      if (stored.length === 0) return;
       // destroy() ran during the read: the next queue replays the store.
       if (this.destroyed) return;
 
       const now = Date.now();
       let replayed = 0;
       let expired = 0;
+      let refused = 0;
       // Entries that are still replayable but do not fit under the queue limit stay in
       // the dead-letter store for the next replay.
       const kept: QueuedEvent[] = [];
+      const queued = new Set(this.queue.map((e) => e.payload.eventId));
+      let bytes = this.queue.reduce((sum, e) => sum + this.store.sizeOf(e), 0);
       for (const event of stored) {
-        if (!event || !event.payload || typeof event.payload.eventName !== 'string') continue;
         // Permanent entries (413 payload-too-large) can never deliver; never replay them.
-        if (event.permanent) continue;
+        if (event.permanent) {
+          refused++;
+          continue;
+        }
+        if (evictedOnly && !event.evicted) {
+          kept.push(event);
+          continue;
+        }
         const replayCount = event.replayCount || 0;
-        const age = now - (event.timestamp || now);
+        // One that only had to make room was never the problem: it waits as long as it takes.
+        const age = event.evicted ? 0 : now - (event.timestamp || now);
         if (replayCount >= MAX_REPLAYS || age > MAX_DEAD_LETTER_AGE_MS) {
           expired++;
           continue;
         }
-        if (this.queue.length >= this.config.maxQueueSize) {
+        if (queued.has(event.payload.eventId)) {
+          // An earlier replay could not be stored: it is in the queue, and only leaves here now.
+          replayed++;
+          continue;
+        }
+        bytes += this.store.sizeOf(event);
+        if (this.queue.length >= this.config.maxQueueSize || bytes > MAX_QUEUE_BYTES) {
+          bytes -= this.store.sizeOf(event);
           kept.push(event);
           continue;
         }
         // Reset retryCount for a fresh delivery window; bump replayCount to bound retries.
-        this.queue.push({ ...event, retryCount: 0, replayCount: replayCount + 1 });
+        const { evicted, ...rest } = event;
+        this.queue.push({ ...rest, retryCount: 0, replayCount: evicted ? replayCount : replayCount + 1 });
         replayed++;
       }
 
-      // Save the replayed events in the queue BEFORE they leave the dead-letter store: a
-      // kill in between leaves them in both places (the server ignores the second copy of
-      // an event id), never in neither.
-      if (replayed > 0) {
-        debugLog(`Replayed ${replayed} dead-letter event(s) back into the queue`);
-        await this.persistQueue();
-      }
+      this.evictedWaiting = kept.some((event) => event.evicted);
 
-      // Clear the dead-letter store — anything not replayed was too old / too-often-retried
-      // and is intentionally dropped (it would never deliver).
-      if (kept.length > 0) {
-        await Storage.setItem(STORAGE_KEYS.DEAD_LETTER_QUEUE, kept);
-      } else {
-        await Storage.removeItem(STORAGE_KEYS.DEAD_LETTER_QUEUE);
+      try {
+        // Save the replayed events in the queue BEFORE they leave the dead-letter store: a
+        // kill or a full disk in between leaves them in both places (the server ignores the
+        // second copy of an event id), never in neither.
+        if (replayed > 0) {
+          debugLog(`Replayed ${replayed} dead-letter event(s) back into the queue`);
+          if (!(await this.persistQueue())) throw new Error('The queue could not be stored');
+        }
+        // What is not kept was replayed, or was too old or too often retried.
+        await this.storeDeadLetters(kept);
+        // Events that had to make room in the meantime are still to be written.
+        this.toDeadLetter = this.toDeadLetter.filter((e) => !stored.includes(e));
+      } catch (error) {
+        this.toDeadLetter = this.toDeadLetter.filter((e) => !stored.includes(e) || kept.includes(e));
+        // The store still holds what was just replayed: replaying it again as soon as the
+        // queue is empty would send the same events for ever.
+        this.evictedWaiting = false;
+        throw error;
       }
+      if (refused > 0) await this.countDropped('rejected', refused);
       if (expired > 0) {
         errorLog(`Dropped ${expired} dead-letter event(s) past their replay limit or age`);
         await this.countDropped('dead_letter_expired', expired);
@@ -243,21 +338,17 @@ export class EventQueue {
       retryCount: 0,
     };
 
-    // Push and enforce the limit with no await in between, so un-awaited concurrent
-    // enqueues can never take the queue past it. Queue full — the OLDEST events are
-    // evicted. Don't drop them silently: often the earliest, highest-value events
-    // (session_start / app_install / a purchase queued while offline). Park them in the
-    // capped dead-letter store (serialised; its own overflow is counted).
+    // Push and enforce the limits with no await in between, so un-awaited concurrent
+    // enqueues can never take the queue past them. Events that make room are not dropped
+    // silently: they go to the capped dead-letter store and come back when there is room.
     this.queue.push(queuedEvent);
-    const evicted: QueuedEvent[] = [];
-    while (this.queue.length > Math.max(1, this.config.maxQueueSize)) {
-      const oldest = this.queue.shift();
-      if (oldest) evicted.push(oldest);
-    }
     debugLog(`Event queued: ${payload.eventName} (queue size: ${this.queue.length})`);
-    for (const e of evicted) {
-      errorLog(`Queue full (max ${this.config.maxQueueSize}); oldest event moved to dead-letter: ${e.payload.eventName}`);
-      await this.deadLetter(e);
+    const evicted = this.makeRoom();
+    if (evicted.length > 0) {
+      this.evictedWaiting = true;
+      errorLog(`Queue full; ${evicted.length} event(s) moved to dead-letter: ${evicted.map((e) => e.payload.eventName).join(', ')}`);
+      evicted.forEach((e) => { e.evicted = true; });
+      await this.deadLetter(evicted);
     }
 
     // Persist to storage
@@ -267,6 +358,21 @@ export class EventQueue {
     if (this.isOnline && !this.isProcessing) {
       this.processQueue();
     }
+  }
+
+  /** Take events out until the queue is within its limits: the oldest ordinary event first. */
+  private makeRoom(): QueuedEvent[] {
+    const maxEvents = Math.max(1, this.config.maxQueueSize);
+    let bytes = this.queue.reduce((sum, e) => sum + this.store.sizeOf(e), 0);
+    const evicted: QueuedEvent[] = [];
+    while (this.queue.length > maxEvents || (bytes > MAX_QUEUE_BYTES && this.queue.length > 1)) {
+      let index = this.queue.findIndex((e) => e !== this.sending && !isKeptLongest(e));
+      if (index === -1) index = this.queue.findIndex((e) => e !== this.sending);
+      const [event] = this.queue.splice(Math.max(0, index), 1);
+      bytes -= this.store.sizeOf(event);
+      evicted.push(event);
+    }
+    return evicted;
   }
 
   /**
@@ -303,6 +409,12 @@ export class EventQueue {
         for (const queuedEvent of eventsToProcess) {
           // destroy() ran during the previous send: the rest stays stored for the next queue.
           if (this.destroyed) break;
+          // It had to make room while an earlier one was being sent.
+          if (!this.queue.includes(queuedEvent)) {
+            removedThisBatch++;
+            continue;
+          }
+          this.sending = queuedEvent;
           try {
             let response = await this.httpClient.sendEvent(queuedEvent.payload);
             if (!response.viaTrackingHost) {
@@ -363,8 +475,9 @@ export class EventQueue {
               // purchase is the worst outcome.
               const bytes = response.bodyBytes != null ? `${response.bodyBytes} bytes` : 'size unknown';
               errorLog(`Event '${queuedEvent.payload.eventName}' rejected by server as too large (HTTP 413, ${bytes}); moved to dead-letter permanently (will not be replayed)`);
-              await this.deadLetter({ ...queuedEvent, permanent: true }, 'payload too large (HTTP 413)');
+              queuedEvent.permanent = true;
               this.removeFromQueue(queuedEvent);
+              await this.deadLetter([queuedEvent]);
               removedThisBatch++;
             } else {
               // Connectivity-class failures (httpClient surfaces them as success:false with
@@ -377,8 +490,8 @@ export class EventQueue {
                 if (queuedEvent.retryCount >= this.config.maxRetryCount) {
                   // Don't silently drop revenue/conversion events — park in a capped
                   // dead-letter store (errorLog + recoverable) then remove from the queue.
-                  await this.deadLetter(queuedEvent);
                   this.removeFromQueue(queuedEvent);
+                  await this.giveUpRetrying(queuedEvent);
                   removedThisBatch++;
                 } else {
                   debugLog(`Event failed, will retry: ${queuedEvent.payload?.eventName} (attempt ${queuedEvent.retryCount})`);
@@ -395,8 +508,8 @@ export class EventQueue {
             } else {
               queuedEvent.retryCount = (queuedEvent.retryCount || 0) + 1;
               if (queuedEvent.retryCount >= this.config.maxRetryCount) {
-                await this.deadLetter(queuedEvent);
                 this.removeFromQueue(queuedEvent);
+                await this.giveUpRetrying(queuedEvent);
                 removedThisBatch++;
               }
             }
@@ -414,36 +527,85 @@ export class EventQueue {
     } catch (error) {
       errorLog('Error processing event queue:', error as Error);
     } finally {
+      this.sending = null;
       this.isProcessing = false;
+    }
+
+    // Everything went out: events that had to make room can be sent now.
+    if (this.evictedWaiting && !this.destroyed && this.isOnline && this.queue.length === 0) {
+      await this.replayDeadLetter(true);
+      if (this.queue.length > 0) void this.processQueue();
     }
   }
 
   /**
    * Park a permanently-failed event in a capped dead-letter store instead of silently
-   * dropping it — surfaced (errorLog) and recoverable for replay/inspection.
+   * dropping it — surfaced (errorLog) and recoverable for replay/inspection. Take it out of the
+   * queue first: a replay that runs meanwhile takes one that is still there for replayed.
    */
-  private deadLetter(event: QueuedEvent, reason?: string): Promise<void> {
-    return this.serialDeadLetter(() => this.deadLetterNow(event, reason));
+  private deadLetter(events: QueuedEvent[]): Promise<void> {
+    // A newer queue owns storage, and keeps them when the store cannot be written now.
+    if (this.destroyed && EventQueue.latest && EventQueue.latest !== this) {
+      return EventQueue.latest.deadLetter(events);
+    }
+    this.toDeadLetter.push(...events);
+    return this.serialDeadLetter(() => this.writeDeadLetters());
   }
 
-  private async deadLetterNow(event: QueuedEvent, reason?: string): Promise<void> {
-    if (reason) {
-      errorLog(`Event moved to dead-letter (${reason}): ${event.payload.eventName}`);
-    } else {
-      errorLog(`Event exceeded max retries (${this.config.maxRetryCount}); moved to dead-letter: ${event.payload.eventName}`);
-    }
+  private giveUpRetrying(event: QueuedEvent): Promise<void> {
+    errorLog(`Event exceeded max retries (${this.config.maxRetryCount}); moved to dead-letter: ${event.payload.eventName}`);
+    return this.deadLetter([event]);
+  }
+
+  /** Rejects when the store cannot be read now: writing it then would replace what it holds. */
+  private async storedDeadLetters(): Promise<QueuedEvent[]> {
+    return ((await readStoredList(STORAGE_KEYS.DEAD_LETTER_QUEUE)) as QueuedEvent[]).filter(isUsable);
+  }
+
+  /** Rejects when the write fails, unlike Storage.setItem(). */
+  private async storeDeadLetters(entries: QueuedEvent[]): Promise<void> {
+    if (entries.length > 0) await AsyncStorage.setItem(STORAGE_KEYS.DEAD_LETTER_QUEUE, JSON.stringify(entries));
+    else await AsyncStorage.removeItem(STORAGE_KEYS.DEAD_LETTER_QUEUE);
+  }
+
+  private async writeDeadLetters(): Promise<void> {
+    // An earlier call of a burst wrote these already.
+    if (this.toDeadLetter.length === 0) return;
+    const added = [...this.toDeadLetter];
     try {
-      const existing = (await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.DEAD_LETTER_QUEUE)) || [];
-      existing.push(event);
-      const pushedOut = Math.max(0, existing.length - DEAD_LETTER_CAP);
-      await Storage.setItem(STORAGE_KEYS.DEAD_LETTER_QUEUE, existing.slice(-DEAD_LETTER_CAP));
-      if (pushedOut > 0) {
-        errorLog(`Dead-letter store full (max ${DEAD_LETTER_CAP}); ${pushedOut} oldest event(s) dropped`);
-        await this.countDropped('dead_letter_full', pushedOut);
-      }
+      const entries = await this.storedDeadLetters();
+      const known = new Set(entries.map((e) => e.payload.eventId));
+      entries.push(...added.filter((e) => !known.has(e.payload.eventId)));
+      const pushedOut = this.trimDeadLetters(entries);
+      await this.storeDeadLetters(entries);
+      this.toDeadLetter = this.toDeadLetter.filter((e) => !added.includes(e));
+      await this.reportPushedOut(pushedOut);
     } catch (error) {
       errorLog('Failed to persist dead-letter event:', error as Error);
+      // They stay with the queue and go with the next write, within the same limits.
+      await this.reportPushedOut(this.trimDeadLetters(this.toDeadLetter));
     }
+  }
+
+  /** Take entries out until the dead-letter limits are met; how many went. */
+  private trimDeadLetters(entries: QueuedEvent[]): number {
+    let bytes = entries.reduce((sum, e) => sum + this.store.sizeOf(e), 0);
+    let pushedOut = 0;
+    while (entries.length > DEAD_LETTER_CAP || bytes > DEAD_LETTER_MAX_BYTES) {
+      // Entries that can never be sent go first, then ordinary events, oldest first.
+      let index = entries.findIndex((e) => e.permanent);
+      if (index === -1) index = entries.findIndex((e) => !isKeptLongest(e));
+      const [entry] = entries.splice(Math.max(0, index), 1);
+      bytes -= this.store.sizeOf(entry);
+      pushedOut++;
+    }
+    return pushedOut;
+  }
+
+  private async reportPushedOut(count: number): Promise<void> {
+    if (count === 0) return;
+    errorLog(`Dead-letter store full (max ${DEAD_LETTER_CAP}); ${count} event(s) dropped`);
+    await this.countDropped('dead_letter_full', count);
   }
 
   /**
@@ -477,14 +639,18 @@ export class EventQueue {
    * Count events the SDK gave up on, persisted across launches, by reason.
    */
   private countDropped(reason: DropReason, n: number = 1): Promise<void> {
+    this.uncounted = addCounts(this.uncounted, { [reason]: n });
+    this.droppedCounts = addCounts(this.droppedCounts, { [reason]: n });
     this.dropCountWrite = this.dropCountWrite.then(async () => {
+      const added = this.uncounted;
+      this.uncounted = {};
       try {
-        const stored = (await Storage.getItem<Partial<Record<DropReason, number>>>(STORAGE_KEYS.DROPPED_EVENT_COUNTS)) || {};
-        const next = { ...stored, [reason]: (stored[reason] || 0) + n };
-        this.droppedCounts = next;
-        await Storage.setItem(STORAGE_KEYS.DROPPED_EVENT_COUNTS, next);
+        const next = addCounts(await storedCounts(), added);
+        await AsyncStorage.setItem(STORAGE_KEYS.DROPPED_EVENT_COUNTS, JSON.stringify(next));
+        this.droppedCounts = addCounts(next, this.uncounted);
       } catch (error) {
-        this.droppedCounts = { ...this.droppedCounts, [reason]: (this.droppedCounts[reason] || 0) + n };
+        // They go with the next write.
+        this.uncounted = addCounts(added, this.uncounted);
         errorLog('Failed to persist dropped-event count:', error as Error);
       }
     });
@@ -494,10 +660,10 @@ export class EventQueue {
   /**
    * Events the SDK gave up on since install, by reason (persisted).
    */
-  async getDroppedCounts(): Promise<Partial<Record<DropReason, number>>> {
+  async getDroppedCounts(): Promise<DropCounts> {
     await this.dropCountWrite;
     try {
-      return (await Storage.getItem<Partial<Record<DropReason, number>>>(STORAGE_KEYS.DROPPED_EVENT_COUNTS)) || {};
+      return addCounts(await storedCounts(), this.uncounted);
     } catch {
       return { ...this.droppedCounts };
     }
@@ -521,18 +687,20 @@ export class EventQueue {
     }
   }
 
+  /** The queue, and in front of it the events that are not in the dead-letter store yet. */
+  private eventsToStore(): QueuedEvent[] {
+    if (this.toDeadLetter.length === 0) return this.queue;
+    const queued = new Set(this.queue.map((e) => e.payload.eventId));
+    return [...this.toDeadLetter.filter((e) => !queued.has(e.payload.eventId)), ...this.queue];
+  }
+
   /**
-   * Persist queue to storage
+   * Persist queue to storage; false when that failed or a newer queue owns the stored events.
    */
-  private async persistQueue(): Promise<void> {
+  private async persistQueue(): Promise<boolean> {
     await this.loading;
-    // A newer queue owns the stored events now.
-    if (this.destroyed && EventQueue.latest !== this) return;
-    try {
-      await Storage.setItem(STORAGE_KEYS.EVENT_QUEUE, this.queue);
-    } catch (error) {
-      errorLog('Failed to persist event queue:', error as Error);
-    }
+    if (this.destroyed && EventQueue.latest !== this) return false;
+    return this.store.save();
   }
 
   /**
@@ -607,7 +775,7 @@ export class EventQueue {
     isProcessing: boolean;
     isOnline: boolean;
     oldestEventAge: number | null;
-    dropped: Partial<Record<DropReason, number>>;
+    dropped: DropCounts;
     retryInMs: number;
   } {
     const oldestEvent = this.queue.length > 0 ? this.queue[0] : null;
@@ -627,8 +795,9 @@ export class EventQueue {
    * Clear all events from the queue
    */
   async clear(): Promise<void> {
+    this.discardStored = true;
     this.queue = [];
-    await Storage.removeItem(STORAGE_KEYS.EVENT_QUEUE);
+    await this.persistQueue();
     debugLog('Event queue cleared');
   }
 
@@ -662,7 +831,7 @@ export class EventQueue {
  */
 export const createEventQueue = (httpClient: HttpClient, config?: Partial<QueueConfig>): EventQueue => {
   const defaultConfig: QueueConfig = {
-    maxQueueSize: 100,
+    maxQueueSize: DEFAULT_MAX_QUEUE_SIZE,
     batchSize: 10,
     flushInterval: 30000, // 30 seconds — matches SDK constructor defaults and docs
     maxRetryCount: 3,

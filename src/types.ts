@@ -93,7 +93,11 @@ export interface DatalyrConfig {
   /** Interval between automatic flushes in milliseconds. Default: 30000 */
   flushInterval?: number;
 
-  /** Maximum events to store in queue. Default: 100 */
+  /**
+   * Maximum events kept for sending, for example while the phone is offline. Default: 1000.
+   * When the queue is full, the oldest ordinary event makes room before installs, revenue
+   * and identity events do.
+   */
   maxQueueSize?: number;
 
   /**
@@ -254,6 +258,9 @@ export interface QueuedEvent {
   // Network failures in a row on the tracking host; past TRACKING_HOST_FALLBACK_AFTER the
   // event is also tried on the normal host without its IDFA (see EventQueue).
   trackingHostFailures?: number;
+  // Set on dead-letter entries that only had to make room in a full queue. They never failed,
+  // so sending them again does not count as a replay.
+  evicted?: boolean;
 }
 
 // App State - Updated for React Native 0.80

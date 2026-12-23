@@ -19,6 +19,8 @@ export const STORAGE_KEYS = {
   // in utils.ts and utils-expo.ts (both builds share one AsyncStorage namespace).
   USER_ID_PROVISIONAL: '@datalyr/user_id_provisional',
   EVENT_QUEUE: '@datalyr/event_queue',
+  // The queue's further pages, when it holds more than one (see QueueStore).
+  EVENT_QUEUE_PAGES: '@datalyr/event_queue_pages',
   // Parity with utils.ts. event-queue.ts is shared and imports STORAGE_KEYS from
   // './utils', so the dead-letter store already worked on Expo — but leaving the
   // key absent here is the same drift that made LAST_IDENTITY_HASH a

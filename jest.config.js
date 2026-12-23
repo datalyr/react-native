@@ -4,6 +4,7 @@
 module.exports = {
   testEnvironment: 'node',
   setupFiles: ['<rootDir>/test-mocks/jest-setup.js'],  // defines RN's __DEV__ global
+  setupFilesAfterEnv: ['<rootDir>/test-mocks/after-each.js'],
   roots: ['<rootDir>/tests'],
   testMatch: ['**/*.test.ts'],
   moduleNameMapper: {
