@@ -149,7 +149,7 @@ describe('cold-start auth race — an empty API key must NOT 401/dead-letter eve
     await (q as any).initializeQueue();   // ...but its async storage-load resolves afterwards (the race)
     (q as any).isOnline = true;
     await q.flush();
-    expect((q as any).queue.length).toBe(0);   // load was rejected
+    expect(await Storage.getItem<any[]>(STORAGE_KEYS.EVENT_QUEUE)).toHaveLength(1); // kept for the next queue
     expect((q as any).flushTimer).toBeNull();  // timer not revived
     expect(sendEvent).not.toHaveBeenCalled();  // leftover never sent
   });

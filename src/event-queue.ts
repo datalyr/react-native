@@ -46,6 +46,12 @@ export class EventQueue {
   // constructor) is destroy()'d once initialize() installs the configured queue; this
   // flag stops its async storage-load and timer from resurrecting it afterwards.
   private destroyed: boolean = false;
+  // The queue created last. All queues share one storage key, so a destroyed queue may
+  // still write to it only while no newer queue has taken over.
+  private static latest: EventQueue | null = null;
+  // Settles once the stored events have been merged in. Nothing is written before that,
+  // or an event tracked during start-up would replace the stored backlog.
+  private loading: Promise<void>;
   // Temporary-failure backoff: no send before this time; how many failures in a row.
   private retryNotBefore: number = 0;
   private consecutiveTransientFailures: number = 0;
@@ -59,35 +65,47 @@ export class EventQueue {
   constructor(httpClient: HttpClient, config: QueueConfig) {
     this.httpClient = httpClient;
     this.config = config;
-    this.initializeQueue();
+    EventQueue.latest = this;
+    this.loading = this.loadStoredEvents();
+    void this.initializeQueue();
+  }
+
+  /** Merge the events stored by the previous launch in front of the ones already queued. */
+  private async loadStoredEvents(): Promise<void> {
+    try {
+      const persistedQueue = await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.EVENT_QUEUE);
+      // A newer queue owns the stored events: it loads them itself.
+      if (EventQueue.latest !== this) return;
+      if (!persistedQueue || !Array.isArray(persistedQueue)) return;
+      // Filter out corrupted entries (null / missing payload / no eventName) — a partial
+      // write or cross-version schema drift would otherwise throw inside processQueue's
+      // catch handler and jam the queue head every cycle (head-of-line blockage).
+      const loaded = persistedQueue.filter(
+        (e) => e && e.payload && typeof e.payload.eventName === 'string'
+      );
+      if (loaded.length !== persistedQueue.length) {
+        errorLog(`Dropped ${persistedQueue.length - loaded.length} corrupted queue entr(ies) on load`);
+      }
+      // Prepend: events enqueued while this load was in flight (pre-init replay,
+      // app_install) must survive, and the persisted backlog is older.
+      const inFlight = new Set(this.queue.map((e) => e.payload.eventId));
+      this.queue = [...loaded.filter((e) => !inFlight.has(e.payload.eventId)), ...this.queue];
+      debugLog(`Loaded ${this.queue.length} events from storage`);
+    } catch (error) {
+      errorLog('Failed to load the stored events:', error as Error);
+    }
   }
 
   /**
-   * Initialize the queue by loading persisted events
+   * Start the queue once the persisted events are loaded
    */
   private async initializeQueue(): Promise<void> {
     try {
-      const persistedQueue = await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.EVENT_QUEUE);
+      await this.loading;
       // destroy() may have run while this async load was in flight (the orphan-queue
-      // teardown race). Bail so it can't repopulate the queue or restart the flush timer
-      // and resurrect leftover events through an empty-key client.
+      // teardown race). Bail so it can't restart the flush timer and send leftover events
+      // through an empty-key client.
       if (this.destroyed) return;
-      if (persistedQueue && Array.isArray(persistedQueue)) {
-        // Filter out corrupted entries (null / missing payload / no eventName) — a partial
-        // write or cross-version schema drift would otherwise throw inside processQueue's
-        // catch handler and jam the queue head every cycle (head-of-line blockage).
-        const loaded = persistedQueue.filter(
-          (e) => e && e.payload && typeof e.payload.eventName === 'string'
-        );
-        if (loaded.length !== persistedQueue.length) {
-          errorLog(`Dropped ${persistedQueue.length - loaded.length} corrupted queue entr(ies) on load`);
-        }
-        // Prepend: events enqueued while this load was in flight (pre-init replay,
-        // app_install) must survive, and the persisted backlog is older.
-        const inFlight = new Set(this.queue.map((e) => e.payload.eventId));
-        this.queue = [...loaded.filter((e) => !inFlight.has(e.payload.eventId)), ...this.queue];
-        debugLog(`Loaded ${this.queue.length} events from storage`);
-      }
 
       try {
         const counts = await Storage.getItem<Partial<Record<DropReason, number>>>(STORAGE_KEYS.DROPPED_EVENT_COUNTS);
@@ -137,6 +155,8 @@ export class EventQueue {
     try {
       const stored = (await Storage.getItem<QueuedEvent[]>(STORAGE_KEYS.DEAD_LETTER_QUEUE)) || [];
       if (!Array.isArray(stored) || stored.length === 0) return;
+      // destroy() ran during the read: the next queue replays the store.
+      if (this.destroyed) return;
 
       const now = Date.now();
       let replayed = 0;
@@ -163,6 +183,14 @@ export class EventQueue {
         replayed++;
       }
 
+      // Save the replayed events in the queue BEFORE they leave the dead-letter store: a
+      // kill in between leaves them in both places (the server ignores the second copy of
+      // an event id), never in neither.
+      if (replayed > 0) {
+        debugLog(`Replayed ${replayed} dead-letter event(s) back into the queue`);
+        await this.persistQueue();
+      }
+
       // Clear the dead-letter store — anything not replayed was too old / too-often-retried
       // and is intentionally dropped (it would never deliver).
       if (kept.length > 0) {
@@ -173,10 +201,6 @@ export class EventQueue {
       if (expired > 0) {
         errorLog(`Dropped ${expired} dead-letter event(s) past their replay limit or age`);
         await this.countDropped('dead_letter_expired', expired);
-      }
-      if (replayed > 0) {
-        debugLog(`Replayed ${replayed} dead-letter event(s) back into the queue`);
-        await this.persistQueue();
       }
     } catch (error) {
       errorLog('Failed to replay dead-letter queue:', error as Error);
@@ -206,6 +230,12 @@ export class EventQueue {
    * Add an event to the queue
    */
   async enqueue(payload: EventPayload): Promise<void> {
+    // An event tracked around destroy() (session_end) reaches the old queue late. A newer
+    // queue takes it; without one it is saved with the rest for the next initialize().
+    if (this.destroyed && EventQueue.latest && EventQueue.latest !== this) {
+      return EventQueue.latest.enqueue(payload);
+    }
+
     const queuedEvent: QueuedEvent = {
       payload,
       timestamp: Date.now(),
@@ -260,7 +290,7 @@ export class EventQueue {
       // batch per call, so a flush()/reconnect with a >batchSize backlog left the rest —
       // and on app-background the terminal session_end could sit behind older events and
       // never send. The progress check prevents a busy-loop during a transient outage.
-      while (this.isOnline && this.queue.length > 0) {
+      while (!this.destroyed && this.isOnline && this.queue.length > 0) {
         // Count forward progress as REMOVALS made by THIS batch (delivered or dead-lettered),
         // not total queue length before/after — concurrent enqueues (e.g. session_end queued
         // mid-flush on app-background) must not be counted against progress and strand the
@@ -269,6 +299,8 @@ export class EventQueue {
         const eventsToProcess = this.queue.slice(0, this.config.batchSize);
 
         for (const queuedEvent of eventsToProcess) {
+          // destroy() ran during the previous send: the rest stays stored for the next queue.
+          if (this.destroyed) break;
           try {
             let response = await this.httpClient.sendEvent(queuedEvent.payload);
             if (!response.viaTrackingHost) {
@@ -470,12 +502,20 @@ export class EventQueue {
     if (index !== -1) {
       this.queue.splice(index, 1);
     }
+
+    // Delivered (or given up on) after a newer queue took over: it must not send it again.
+    if (this.destroyed && EventQueue.latest && EventQueue.latest !== this) {
+      EventQueue.latest.removeFromQueue(eventToRemove);
+    }
   }
 
   /**
    * Persist queue to storage
    */
   private async persistQueue(): Promise<void> {
+    await this.loading;
+    // A newer queue owns the stored events now.
+    if (this.destroyed && EventQueue.latest !== this) return;
     try {
       await Storage.setItem(STORAGE_KEYS.EVENT_QUEUE, this.queue);
     } catch (error) {
@@ -590,12 +630,13 @@ export class EventQueue {
   }
 
   /**
-   * Destroy the queue and cleanup
+   * Destroy the queue and cleanup. Stops sending; the events not sent yet stay stored for
+   * the next initialize(). They also stay in memory, because a send that is still running
+   * writes the queue once more when it ends.
    */
   destroy(): void {
     this.destroyed = true;
     this.stopFlushTimer();
-    this.queue = [];
     debugLog('Event queue destroyed');
   }
 }
