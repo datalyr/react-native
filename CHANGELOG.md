@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to the Datalyr React Native SDK will be documented in this file.
+All notable changes to the DATALYR React Native SDK will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -180,7 +180,7 @@ Never published to npm (the changes shipped in 1.8.0).
 - **The Play install referrer delivered names and Google ids, and dropped everything
   else.** `parseReferrerUrl` kept every referrer param on `referrerData`, but
   `getAttributionData()` — the fixed-shape object spread into event payloads — forwarded
-  only `utm_*` and `gclid`/`gbraid`/`wbraid`. The edge redirect has packed `dl_click_id` /
+  only `utm_*` and `gclid`/`gbraid`/`wbraid`. DATALYR links have packed `dl_click_id` /
   `dl_click_id_type` into the referrer all along, so the ONE deterministic Android bridge
   was silently discarding the Meta/TikTok/Snap click id at this boundary; those installs
   fell back to the probabilistic IP match for a value they already carried. Forwarded now
@@ -189,13 +189,8 @@ Never published to npm (the changes shipped in 1.8.0).
   spread after persisted attribution, and an explicit `undefined` would erase a value the
   deep link or web bridge already recovered.
 - **The deferred web→app lookup stopped asking two hours before the server stopped
-  answering.** `DEFERRED_LOOKUP_WINDOW_MS` was 60 minutes against a server configured for
-  180 (`DEFERRED_IP_MATCH_WINDOW_MINUTES` in `api/wrangler.toml`), and its comment asserted
-  the server default was 60. Two thirds of the eligible window was discarded, on exactly
-  the segment where the tail lives: a store download over cellular, or the ordinary
-  install-now-open-later. The bound is now 180, inside the server's own 5-360 clamp so a
-  raised server value cannot silently outrun it again. Kept in lockstep with the Swift
-  SDK's `AttributionManager.deferredLookupWindow`.
+  answering.** The SDK asked for 60 minutes after the install and the server answers for
+  180. The SDK now asks for 180 minutes too, like the iOS SDK.
 
 ### Fixed
 - **The Android fingerprint reported an API level where a marketing version was
@@ -209,18 +204,12 @@ Never published to npm (the changes shipped in 1.8.0).
   rather than sending a wrong one) and `fingerprintDeviceModel()` drops the placeholders.
 
 ### Added
-- **Device-fingerprint matching opens the server's 7-day tier-2 window.** The deferred
-  lookup now sends the device's exact os_version / model / language / timezone. The edge
-  worker stamps the click-side approximations of the same signals (Accept-Language,
-  UA-parsed OS/model, CF timezone/ASN) on every redirect click, and the server scores the
-  overlap: store clicks up to 7 days old can now match, gated by a threshold, a margin
-  over the runner-up, and at least one agreeing device signal — misses report
-  `below_threshold` or `ambiguous`. The SDK's own eligibility window widens 180 min → 7
-  days to match (the click history is server-side; a device offline at install can still
-  recover attribution days later), and a `no_candidates` answer inside the first hour
-  after install stays eligible for one more launch instead of burning the install's one
-  shot on ingest lag. Old SDKs send no fingerprint, so for them the server's behavior is
-  byte-identical to before.
+- **An install can be matched to a store click up to 7 days old.** The deferred lookup now
+  sends the device's OS version, model, language and time zone. The SDK's own window widens
+  from 180 minutes to 7 days, so a device that is offline at install can still recover its
+  attribution days later. A `no_candidates` answer inside the first hour after install stays
+  eligible for one more launch. A miss reports its reason, such as `below_threshold` or
+  `ambiguous`. Older SDK versions are matched as before.
 - **`getSuperwallAttributes()` / `getRevenueCatAttributes()` carry the ad entity ids**
   (both the bare and Expo builds). Both helpers re-list fields by hand and neither was
   updated when the ids landed: they emitted `campaign`/`$campaign` (the campaign NAME)
@@ -300,8 +289,7 @@ Never published to npm (the changes shipped in 1.8.0).
 ### Fixed
 - **`identify()` no longer re-emits unchanged identity.** Apps commonly call `identify()` on
   every launch or screen; each call emitted a `$identify` event and triggered a web-attribution
-  lookup even when nothing had changed. Measured in production: 6.8 identifies per visitor per
-  day, worst single user 129 in 24 hours. A fingerprint of
+  lookup even when nothing had changed. A fingerprint of
   `visitorId | userId | sorted traits` is persisted, and an exact repeat now skips both. The
   visitor id is part of the fingerprint, so a `reset()` or reinstall always re-emits and identity
   links are never lost. (Dead on Expo until 1.7.16 — see above.)
@@ -327,14 +315,14 @@ Never published to npm (the changes shipped in 1.8.0).
   alongside a Stripe/RevenueCat webhook. Omitted/empty → a fresh UUID. Both bare + Expo.
 
 ### Fixed
-- **Track-3 review P2: event-name validation no longer silently drops previously-valid names.**
+- **Event-name validation no longer silently drops previously-valid names.**
   The earlier tightening (`/^[A-Za-z0-9_.$-]+$/`) plus a whitespace-only `normalizeEventName` meant an
   existing app calling `track('checkout:step_1')` — or any non-ASCII name like `購入完了` — had the
   event DROPPED on upgrade (and the reject log was `__DEV__`-only, so prod was silent). The charset
   now matches iOS's Unicode alphanumerics (`/^[\p{L}\p{N}_.$-]+$/u`), and `normalizeEventName` maps
   ANY run of out-of-charset chars → a single `_` (with an always-on warn) — so `checkout:step_1` →
   `checkout_step_1` is recorded and a Unicode name passes through unchanged. Both bare + Expo.
-- **BATCH-8(j): the identify-time `/attribution/lookup` request now has a 10s timeout.** Its
+- **The identify-time `/attribution/lookup` request now has a 10s timeout.** Its
   sibling deferred-lookup already bounded its `fetch` with a 10s `AbortController`, but the
   email lookup (`fetchAndMergeWebAttribution`, which runs on `identify(email)` — every session)
   had none, so a stalled connection hung the promise indefinitely, leaking the socket/timer. It
@@ -356,8 +344,7 @@ Never published to npm (the changes shipped in 1.8.0).
   Meta-canonical `content_id`/`content_ids`/`content_name`/`search_string`/`registration_method`
   — so a dashboard or conversion-rule keyed on one spelling saw only half the fleet's traffic.
   The per-event property shaping is now a single pure module (`src/ecommerce-properties.ts`)
-  imported by **both** entry points, and each builder emits BOTH the canonical Meta key (which
-  the server's postback `fromAny()` reads first, and forwards verbatim to Pixel/CAPI) AND the
+  imported by **both** entry points, and each builder emits BOTH the canonical Meta key AND the
   legacy alias (emit-both, like the web SDK's `utm_*`), so every existing dashboard/rule
   keeps working. `viewContent` also now defaults `content_type` to `"product"` on Expo (bare
   already did). +7 tests, 57/57.
@@ -366,10 +353,10 @@ Never published to npm (the changes shipped in 1.8.0).
   (LinkedIn's real param), and `irclickid` had no mapping. Now captures `li_fat_id`/`irclid`
   (canonical wire names), maps legacy `li_click_id`→`li_fat_id` and `irclickid`→`irclid`, and
   stores both old+new for one release. `li_fat_id` is also whitelisted for deep-link capture.
-- **9.C.6: `identify()` traits are normalized for server-side matching.** `firstName`/`lastName`/
+- **`identify()` traits are normalized for server-side matching.** `firstName`/`lastName`/
   `phoneNumber` now map to `first_name`/`last_name`/`phone`, and `email`/`phone` are hoisted to
   the `$identify` event root (mirrors the iOS key set) so advanced matching finds them. Both variants.
-- **9.C.3: SKAdNetwork/AdAttributionKit registration now runs at init** (`registerForAttribution()`,
+- **SKAdNetwork/AdAttributionKit registration now runs at init** (`registerForAttribution()`,
   iOS-only, swallow-and-log) so the first conversion-value update isn't dropped for not being
   registered. Both variants.
 - **Data loss: `app_install` could be permanently lost.** The first-launch marker
@@ -407,7 +394,7 @@ Never published to npm (the changes shipped in 1.8.0).
 
 ## [1.7.12] - 2026-06-10
 
-Full-stack review (FULL_STACK_REVIEW_2026-06-10) fixes. JS-only, applied to BOTH the
+JS-only, applied to BOTH the
 React Native and Expo entry points. No native changes.
 
 ### Fixed
@@ -422,8 +409,8 @@ React Native and Expo entry points. No native changes.
   managers. A `destroy()` → `initialize()` cycle re-initializes and delivers events again.
 - **`$alias` writes the correct identity link.** `createEventPayload` no
   longer clobbers the `$alias` event's `userId` with a stale identified user, and a pre-init
-  `alias()` now backfills a truthy `previousId` at payload time — so `visitor_user_links` is
-  written for the intended user (ingest reads camelCase `ed.userId`/`ed.previousId`).
+  `alias()` now backfills a truthy `previousId` at payload time — so the
+  link is written for the intended user.
 - **Dead-letter replay.** Events that exhaust retries or evict on overflow
   are now replayed on init and on offline→online reconnect (bounded by a replay counter +
   age cap), instead of being write-only-lost. Connectivity-class failures no longer burn the
@@ -472,27 +459,23 @@ React Native and Expo entry points. No native changes.
 
 ## [1.7.9] - 2026-06-03
 
-End-to-end review pass (the first npm release to include these — the prior review fixes plus
-the SKAN rebuild; 1.7.8 on npm predates them). Also bundles the earlier HIGH/MEDIUM review
-fixes (singleton export, Play Install Referrer merge, rate-limiter sliding window, Expo
-network wiring, locale region) that were committed under 1.7.8 but never published.
-**Coordinated:** the SKAN change requires updating your SKAN dashboard schema — see
-`docs-v2/SKAN_CONVERSION_VALUE_SCHEMA_2026-06-03.md`.
+Includes the changes that were committed under 1.7.8 but not published: the singleton
+export, the Play Install Referrer merge, the sliding-window rate limiter, the Expo network
+wiring and the locale region.
+**Before you update:** the SKAdNetwork values changed. Update the schema in your ad
+network's settings.
 
-### Fixed (end-to-end review, 2026-06-03 — prod-verified against real RN events)
-- **`session_id` now travels in `context`** (was in `properties`), where ingest's server-track handler reads it — otherwise ingest discarded the SDK's session and synthesized its own hour-bucketed one for every event.
-- **`alias()` now writes identity links.** It emitted event name `alias` (ingest matches only `$alias`) with key `newUserId` (ingest reads `userId`) — so alias-based merges wrote ZERO `visitor_user_links` (confirmed in prod: 0 `alias_event` rows). Now emits `$alias` + `userId`.
-- **Web→app bridge now emits `_fbp`/`_fbc`** (the Meta cookie names the attribution MV + postback extract) alongside bare `fbp`/`fbc` — the bare keys had no reader, so recovered web fbp/fbc never reached Meta CAPI (confirmed in prod: `fbp` populated, `_fbp` empty).
+### Fixed
+- **`session_id` now travels in `context`** (was in `properties`), where the server reads it. Before, the server did not use the SDK's session.
+- **`alias()` now writes identity links.** It sent an event name and a key that the server does not read, so an alias linked nothing. Now sends `$alias` and `userId`.
+- **Web→app bridge now emits `_fbp`/`_fbc`** (the Meta cookie names) alongside bare `fbp`/`fbc`, so the values recovered from the web reach Meta.
 - **Stale version markers corrected**: `context.version` `1.7.5` → `1.7.8`, `User-Agent` `@datalyr/react-native/1.5.0` → `1.7.8`.
 - **Event queue drains fully**: `flush()`/processing now loops until the queue is empty (was a single `batchSize` batch), so a backlog or the terminal `session_end` on background isn't left behind; persists per batch.
 - **Dead-letter instead of silent drop**: events that exhaust retries move to a capped (`@datalyr/dead_letter_queue`, 100) store with an error log, instead of vanishing.
 - **`trackPurchase`/`trackSubscription` now send `value` (and `revenue`)** so a conversion rule whose `value_path` is `value` doesn't forward a $0 conversion to ad platforms.
 - **Expo parity**: the Expo SDK now fires `$att_status` (with the `initialized` guard) and `$network_status_change` — both were RN-only and silently omitted on Expo.
 
-- **SKAdNetwork conversion-value schema rebuilt (was silently dropping purchases).** `ConversionValueEncoder.ts` assigned bits 6 & 7, which overflow the 6-bit (0–63) fine value and clamp to 63 — so `signup`/`view_item` reported a *higher* value than `purchase` (max 15). Since SKAN only revises the value upward, a signup-then-purchase user locked at 63 and the purchase + revenue were never recorded. Rewritten to the mixed model `fineValue = (funnelRank << 3) | revenueTier` (down-funnel = higher), so values fit 0–63 and `purchase` always outranks `signup`. **Coordinated release:** update your SKAN dashboard schema to the new mapping — see `docs-v2/SKAN_CONVERSION_VALUE_SCHEMA_2026-06-03.md`. (Mirrors the iOS SDK.)
-
-### Known (flagged, not changed — require decisions)
-- `mergeWebAttribution` is gap-fill-only despite a "web wins for first-touch" comment.
+- **SKAdNetwork conversion-value schema rebuilt (was silently dropping purchases).** `ConversionValueEncoder.ts` assigned bits 6 & 7, which overflow the 6-bit (0–63) fine value and clamp to 63 — so `signup`/`view_item` reported a *higher* value than `purchase` (max 15). Since SKAN only revises the value upward, a signup-then-purchase user locked at 63 and the purchase + revenue were never recorded. Rewritten to the mixed model `fineValue = (funnelRank << 3) | revenueTier` (down-funnel = higher), so values fit 0–63 and `purchase` always outranks `signup`. Update the schema in your ad network's settings to the new mapping. (Mirrors the iOS SDK.)
 
 ## [1.7.8] - 2026-05-31
 
@@ -584,7 +567,7 @@ Android: No changes needed — Meta/TikTok dependencies are automatically remove
 ### Fixed
 - Race condition during initialization where install event was tracked before SDK was ready
 - Screen view events now use `pageview` (singular) to match web script
-- Authentication issues with Supabase Edge Function JWT verification
+- Authentication issues with the server
 
 ### Changed
 - SDK now uses server-side API endpoint by default
