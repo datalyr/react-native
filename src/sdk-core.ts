@@ -53,6 +53,7 @@ import { appleSearchAdsIntegration, playInstallReferrerIntegration } from './int
 import { AppleSearchAdsAttribution, AdvertiserInfoBridge, TrackingStartBridge, isNativeModuleAvailable } from './native/DatalyrNativeBridge';
 import { networkStatusManager } from './network-status';
 import { withTimeLimit, TimeLimitError } from './time-limit';
+import { serialisable } from './serialisable';
 // Provider namespaces the server's webhooks join on `external_ids` (one list shared by
 // both entry points; MUST match the server's person-contract.js).
 import { KNOWN_EXTERNAL_NAMESPACES } from './provider-namespaces';
@@ -61,6 +62,17 @@ import { PROVISIONAL_MARKER, provisionalFlagFor, isProvisionalFlagFor } from './
 // Largest serialized `eventData` accepted by track(). Ingest answers 413 above its body
 // cap; dropping here (with a loud log) beats a queued event that can never deliver.
 const MAX_EVENT_DATA_BYTES = 200_000;
+// Largest user properties: $identify carries them twice, and must fit as well.
+const MAX_USER_PROPERTIES_BYTES = 110_000;
+const jsonBytes = (data: object): number => utf8ByteLength(JSON.stringify(data));
+/** String(value), which throws for an object without a prototype. */
+const asText = (value: unknown): string => {
+  try {
+    return String(value);
+  } catch {
+    return JSON.stringify(value) ?? '';
+  }
+};
 
 // Longest an attribution lookup's body may take after its headers arrived.
 const LOOKUP_BODY_LIMIT_MS = 30_000;
@@ -532,6 +544,9 @@ export class DatalyrSDKCore {
         return;
       }
 
+      if (eventData && typeof eventData === 'object' && !Array.isArray(eventData)) {
+        eventData = serialisable(eventData, `Event '${name}'`);
+      }
       if (!this.u.validateEventData(eventData)) {
         errorLog('Invalid event data provided');
         return;
@@ -624,6 +639,21 @@ export class DatalyrSDKCore {
         return;
       }
 
+      // User properties are stored and ride on every later event, so a value that cannot be
+      // sent (or a size the server refuses) would stop every one of those events.
+      if (properties && (typeof properties !== 'object' || Array.isArray(properties))) {
+        errorLog('identify(): properties must be an object; only the user id is used');
+        properties = undefined;
+      }
+      if (properties) {
+        properties = serialisable(properties, 'identify()');
+        const bytes = jsonBytes(properties);
+        if (bytes > MAX_USER_PROPERTIES_BYTES) {
+          errorLog(`identify(): properties are ${bytes} bytes (max ${MAX_USER_PROPERTIES_BYTES}); only the user id is used`);
+          properties = undefined;
+        }
+      }
+
       debugLog('Identifying user:', { userId, properties, provisional });
 
       // A provisional (pre-login) id never overrides a signed-in account and never
@@ -663,7 +693,13 @@ export class DatalyrSDKCore {
       this.currentUserProvisional = provisional;
 
       // Merge user properties
-      this.state.userProperties = { ...this.state.userProperties, ...properties };
+      const merged = { ...this.state.userProperties, ...properties };
+      if (properties && jsonBytes(merged) > MAX_USER_PROPERTIES_BYTES) {
+        errorLog(`identify(): the user's properties would be over ${MAX_USER_PROPERTIES_BYTES} bytes together; only the latest are kept`);
+        this.state.userProperties = { ...properties };
+      } else {
+        this.state.userProperties = merged;
+      }
 
       // Persist user data
       // Redundant-identify suppression: identify() is host-app-driven and apps
@@ -683,7 +719,7 @@ export class DatalyrSDKCore {
       // is synchronous here, so an async WebCrypto-style digest is not an option.
       const identityHash = this.stableEmailHash(
         `${this.state.visitorId}|${userId}|${
-          properties ? Object.keys(properties).sort().map((k) => `${k}=${String((properties as Record<string, unknown>)[k])}`).join('&') : ''
+          properties ? Object.keys(properties).sort().map((k) => `${k}=${asText((properties as Record<string, unknown>)[k])}`).join('&') : ''
         }${
           // Provisional ids hash differently (appended only for them, so a real user's
           // hash is unchanged across the upgrade and does not re-emit).
@@ -2250,7 +2286,9 @@ export class DatalyrSDKCore {
         this.currentUserProvisional = isProvisionalFlagFor(userIdProvisional, userId);
       }
 
-      if (userProperties && Object.keys(this.state.userProperties).length === 0) {
+      // Too large ones (stored by a version without the limit) had every event refused.
+      const usable = userProperties && jsonBytes(userProperties) <= MAX_EVENT_DATA_BYTES;
+      if (usable && Object.keys(this.state.userProperties).length === 0) {
         this.state.userProperties = userProperties;
       }
 
