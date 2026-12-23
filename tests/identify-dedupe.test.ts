@@ -45,8 +45,8 @@ const variants: Array<[string, () => any]> = [
 /** Capture every event name the SDK enqueues, without touching the network. */
 function captureTrackedEvents(sdk: any): string[] {
   const seen: string[] = [];
-  const originalTrack = sdk.track.bind(sdk);
-  sdk.track = async (eventName: string, ...rest: any[]) => {
+  const originalTrack = sdk.trackAt.bind(sdk); // track() and the SDK's own events
+  sdk.trackAt = async (eventName: string, ...rest: any[]) => {
     seen.push(eventName);
     return originalTrack(eventName, ...rest);
   };

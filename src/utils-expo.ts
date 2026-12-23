@@ -332,8 +332,7 @@ export const touchSession = async (): Promise<void> => {
  * Rotate the persistent anonymous ID (logout). See utils.ts for the full rationale —
  * prevents two users sharing one anon id in the identity graph.
  */
-export const rotateAnonymousId = async (): Promise<string> => {
-  const anonymousId = `anon_${generateUUID()}`;
+export const rotateAnonymousId = async (anonymousId = `anon_${generateUUID()}`): Promise<string> => {
   try {
     await Storage.setItem(STORAGE_KEYS.ANONYMOUS_ID, anonymousId);
   } catch (error) {
@@ -347,8 +346,7 @@ export const rotateAnonymousId = async (): Promise<string> => {
  * visitorId rides every event, so keeping it stitches the next user to the previous
  * user's history). JSON-encoded via Storage to match THIS file's getOrCreateVisitorId.
  */
-export const rotateVisitorId = async (): Promise<string> => {
-  const visitorId = generateUUID();
+export const rotateVisitorId = async (visitorId = generateUUID()): Promise<string> => {
   try {
     await Storage.setItem(STORAGE_KEYS.VISITOR_ID, visitorId);
   } catch (error) {
@@ -371,6 +369,17 @@ export const clearSession = async (): Promise<void> => {
   } catch (error) {
     errorLog('Error clearing session:', error as Error);
   }
+};
+
+/** Store a new session id (logout); getOrCreateSessionId() then resumes that session. */
+export const rotateSessionId = async (sessionId = generateSessionId()): Promise<string> => {
+  const now = Date.now();
+  await Promise.all([
+    Storage.setItem(STORAGE_KEYS.SESSION_ID, sessionId),
+    Storage.setItem(STORAGE_KEYS.SESSION_START, now),
+    Storage.setItem(STORAGE_KEYS.LAST_SESSION_TIME, now),
+  ]);
+  return sessionId;
 };
 
 // Device context creation using Expo APIs
