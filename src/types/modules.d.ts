@@ -25,8 +25,6 @@ declare module 'react-native-device-info' {
     getVersion(): Promise<string>;
     getBuildNumber(): Promise<string>;
     getBundleId(): Promise<string>;
-    getTimezone(): Promise<string>;
-    getDeviceLocale(): Promise<string>;
     getCarrier(): Promise<string>;
     isEmulator(): Promise<boolean>;
     getAndroidId(): Promise<string>;
