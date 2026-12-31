@@ -178,8 +178,12 @@ const CLICK_ID_KEYS = [
   'fb_click_id', 'tt_click_id', 'tiktok_click_id', 'li_click_id', 'irclickid', 'irclid', 'click_id', 'clickId',
 ];
 
-export function hasClickIdOrUtm(attribution: Record<string, any>): boolean {
-  return CLICK_ID_KEYS.some((key) => !!attribution[key]) ||
+/** DATALYR's own campaign tags, and the ids of the ad itself. */
+const CAMPAIGN_ID_KEYS = ['lyr', 'datalyr', 'dl_tag', 'dl_campaign', 'campaign_id', 'adset_id', 'ad_id', 'creative_id'];
+
+/** Whether stored attribution names an ad or campaign: a click id, a UTM, a DATALYR tag or an ad's id. */
+export function hasStoredAd(attribution: Record<string, any>): boolean {
+  return [...CLICK_ID_KEYS, ...CAMPAIGN_ID_KEYS].some((key) => !!attribution[key]) ||
     Object.keys(attribution).some((key) => key.startsWith('utm_') && !!attribution[key]);
 }
 

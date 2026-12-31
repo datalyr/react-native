@@ -198,6 +198,42 @@ describe('asking Google Play', () => {
   });
 });
 
+describe('reset() before Google Play answered', () => {
+  const late = () => playAnswers(failure('PLAY_REFERRER_ERROR'), PLAY_AD);
+  const owed = (disk: Map<string, string>) => disk.has('@datalyr/play_referrer_follow_up_owed');
+
+  it('a signed-in user left: not sent for the next one', async () => {
+    const { sdk, disk, named } = launch(late());
+    await wait(1000);
+    await sdk.identify('user_a');
+    expect(owed(disk)).toBe(true);
+    void sdk.reset();
+    void sdk.identify('user_b');
+    await wait(60_000);
+    expect(named('$install_referrer')).toHaveLength(0);
+    expect(owed(disk)).toBe(false);
+  });
+
+  it('a signed-in user left: not sent on the next launch either', async () => {
+    const first = launch(playAnswers(failure('PLAY_REFERRER_ERROR')));
+    await wait(1000);
+    await first.sdk.identify('user_a');
+    await first.sdk.reset();
+    await first.sdk.identify('user_b');
+    const second = launch(playAnswers(PLAY_AD), first.disk);
+    await wait(60_000);
+    expect(second.named('$install_referrer')).toHaveLength(0);
+  });
+
+  it('nobody was signed in: still sent, once', async () => {
+    const { sdk, named } = launch(late());
+    await wait(1000);
+    await sdk.reset();
+    await wait(60_000);
+    expect(named('$install_referrer')).toHaveLength(1);
+  });
+});
+
 describe('one set, never mixed', () => {
   const OLDER_AD = {
     utm_source: 'newsletter', utm_id: 'n1', campaign_source: 'newsletter', fbclid: 'older-click', campaign_id: 'c-old',
@@ -217,6 +253,17 @@ describe('one set, never mixed', () => {
     expect(named('purchase')[0].gclid).toBeUndefined();
     expect(named('purchase')[0].utm_campaign).toBeUndefined();
     expect(sdk.getAttributionData()).toMatchObject(OLDER_AD);
+  });
+
+  it.each([['lyr', 'summer'], ['campaign_id', 'c-1'], ['ad_id', 'a-1']])('only %s stored: later events keep it, app_install carries the Play ad', async (key, value) => {
+    const { sdk, named } = launch(playAnswers(PLAY_AD), storedAd({ [key]: value }));
+    await wait(1000);
+    await sdk.track('purchase');
+    await wait(1000);
+    expect(named('app_install')[0].gclid).toBe('play-click');
+    expect(named('app_install')[0][key]).toBeUndefined();
+    expect(named('purchase')[0][key]).toBe(value);
+    expect(named('purchase')[0].gclid).toBeUndefined();
   });
 
   it('$install_referrer carries the Play ad only', async () => {

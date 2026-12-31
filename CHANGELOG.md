@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - iOS: without a connection the install lookup is not sent and costs no attempt.
 - iOS: Apple Search Ads is asked up to three times, 5 seconds apart, when Apple answers 404. App start waits for the first try only. This needs a new native build.
 - Android: after an error Google Play is asked twice more in the background, about 2 and 6 seconds later. Its answer is stored and used on later launches.
-- Android: Google Play's answer is sent as one set. On `app_install` and `$install_referrer` it replaces stored attribution when it has a click id or a non-organic UTM. On other events it only fills in when no click id and no UTM is stored. Properties you pass to an event still win.
+- Android: Google Play's answer is sent as one set. On `app_install` and `$install_referrer` it replaces stored attribution when it has a click id or a non-organic UTM. On other events it only fills in when no click id, UTM, `lyr` tag or ad id is stored. Properties you pass to an event still win.
 - Android: `getInstallReferrer` of the native module now rejects with a reason instead of resolving `null`. The SDK handles both, so older JavaScript and older native code keep working. This needs a new native build.
 - `appleSearchAdsIntegration.hasFetched()` is true only when Apple has answered, not after a failure.
 

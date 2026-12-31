@@ -49,7 +49,7 @@ import {
 } from './install-signals';
 import { createHttpClient, HttpClient, utf8ByteLength } from './http-client';
 import { createEventQueue, DEFAULT_MAX_QUEUE_SIZE, EventQueue } from './event-queue';
-import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, hasClickIdOrUtm, playReferrerHasAd, withoutAd, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
+import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, hasStoredAd, playReferrerHasAd, withoutAd, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
 import { journeyManager } from './journey';
 import { AutoEventsManager, EventMoment, Identity } from './auto-events';
 import { ConversionValueEncoder, ConversionTemplates } from './ConversionValueEncoder';
@@ -2391,11 +2391,11 @@ export class DatalyrSDKCore {
     } : {};
 
     // Google Play's answer is one set, never mixed with a stored ad. On the install events it
-    // goes before a stored ad when it names one itself; elsewhere it only fills in when no
-    // click id and no UTM is stored.
+    // goes before a stored ad when it names one itself; elsewhere it only fills in when no ad
+    // is stored (hasStoredAd).
     const playAnswer = eventName === '$sdk_first_launch_existing' ? {} : playInstallReferrerIntegration.getAttributionData();
     const playHasAd = playReferrerHasAd(playAnswer);
-    const usePlay = (playHasAd && PLAY_REFERRER_EVENTS.includes(eventName)) || !hasClickIdOrUtm(attributionData);
+    const usePlay = (playHasAd && PLAY_REFERRER_EVENTS.includes(eventName)) || !hasStoredAd(attributionData);
     const playReferrer = usePlay ? playAnswer : {};
     const storedAttribution = usePlay && playHasAd ? withoutAd(attributionData) : attributionData;
 
