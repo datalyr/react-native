@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- iOS: `$asa_attribution`, sent once when Apple Search Ads answers after `app_install` went out. It carries the same `asa_*` fields.
-- Android: `$install_referrer`, sent once per install when Google Play answers after `app_install` went out. It carries the same fields. Not for users who installed before the app had the SDK.
+- iOS: `$asa_attribution`, sent once when Apple Search Ads answers after `app_install` went out. It carries the same `asa_*` fields. Not sent once a signed-in user has logged out.
+- Android: `$install_referrer`, sent once per install when Google Play answers after `app_install` went out. It carries the same fields. Not for users who installed before the app had the SDK, and not sent once a signed-in user has logged out. DATALYR stores it as an ad touch for later purchases and trials. The `app_install` that was already sent stays without its ad, in reports and in the install sent to ad platforms.
 
 ### Changed
-- iOS: an install lookup that got no usable answer is asked again when the network returns or the app comes forward. Only in the first hour after the install, at least 30 seconds apart, at most three attempts per install as before. `initialize()` does not wait for it.
+- iOS: an install lookup that got no usable answer is asked again when the network returns or the app comes forward. Only in the first hour after the install, at least 30 seconds apart, and only while one of the three attempts per install stays free for a later launch. The one immediate retry after a timeout does not wait the 30 seconds. `initialize()` does not wait for either.
 - iOS: `deferredLookupTimeoutRetry` is on by default. Set it to `false` to turn it off.
 - iOS: without a connection the install lookup is not sent and costs no attempt.
 - iOS: Apple Search Ads is asked up to three times, 5 seconds apart, when Apple answers 404. App start waits for the first try only. This needs a new native build.
@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `appleSearchAdsIntegration.hasFetched()` is true only when Apple has answered, not after a failure.
 
 ### Fixed
-- iOS: a web match counts as answered only after its event is stored, so an app that is closed in between does not lose it.
+- iOS: a web match counts as answered only after its event is stored, so an app that is closed in between does not lose it. A match that is sent again has the same event id.
 - iOS: a web match that arrives after `reset()` is no longer given to the next user when a signed-in user logged out. It is sent once for the user who asked. After `reset()`, a lookup that may have reached the server is not asked again.
 
 ## [1.11.0] - 2026-12-23
