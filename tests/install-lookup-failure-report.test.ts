@@ -54,7 +54,7 @@ const installFetchMock = () => {
   };
 };
 
-const initSDK = async (sdk: any) => {
+const initSDK = async (sdk: any, extra: Record<string, any> = {}) => {
   const realTrack = sdk.track.bind(sdk);
   sdk.track = async (name: string, data?: any) => {
     trackedEvents.push({ name, data });
@@ -65,6 +65,7 @@ const initSDK = async (sdk: any) => {
     flushInterval: 999999,
     enableAutoEvents: false,
     enableWebToAppAttribution: false,
+    ...extra,
   });
 };
 
@@ -136,7 +137,7 @@ for (const [variant, createSDK] of variants) {
         });
       });
       const sdk = createSDK();
-      try { await initSDK(sdk); } finally { sdk.destroy(); }
+      try { await initSDK(sdk, { deferredLookupTimeoutRetry: false }); } finally { sdk.destroy(); }
       const data = expectFailure('timeout');
       expect(data.elapsed_ms).toBeGreaterThanOrEqual(15);
       expect(await AsyncStorage.getItem(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED)).toBeNull();

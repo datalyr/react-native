@@ -116,6 +116,13 @@ public class DatalyrNativeModule: Module {
               return
             }
 
+            // An error answer is not "no ad": the JavaScript side tries again after a 404.
+            // `attribution: false` is what older JavaScript reads.
+            if let status = (response as? HTTPURLResponse)?.statusCode, !(200...299).contains(status) {
+              promise.resolve(["attribution": false, "http_status": status] as [String: Any])
+              return
+            }
+
             guard let data = data else {
               promise.resolve(nil)
               return

@@ -5,7 +5,7 @@
 //   refusal, never on a match, never inside initialize();
 // - `install_time` on the first lookup and on every retry;
 // - `appAccountToken()`: the UUID in the install's anonymous id;
-// - `deferredLookupTimeoutRetry` (default off): one background retry of a first-hour timeout.
+// - `deferredLookupTimeoutRetry` (on unless false): one background retry of a first-hour timeout.
 
 jest.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.0',
@@ -333,15 +333,15 @@ for (const [variant, createSDK] of variants) {
         };
       };
 
-      it('off by default: a timeout waits for a later launch', async () => {
+      it('false: a timeout waits for a later try', async () => {
         hang();
-        await launch(createSDK);
+        await launch(createSDK, { deferredLookupTimeoutRetry: false });
         expect(deferredBodies).toHaveLength(1);
       });
 
-      it('on: one background retry after app_install, spending no attempt, marked timeout_retry', async () => {
+      it('on by default: one background retry after app_install, spending no attempt, marked timeout_retry', async () => {
         hang();
-        await launch(createSDK, { deferredLookupTimeoutRetry: true, ipEchoHost: ECHO_HOST });
+        await launch(createSDK, { ipEchoHost: ECHO_HOST });
         expect(deferredBodies).toHaveLength(2);
         expect(deferredBodies[0].install_time).toEqual(expect.any(String));
         expect(deferredBodies[1].install_time).toBe(deferredBodies[0].install_time);
@@ -363,7 +363,7 @@ for (const [variant, createSDK] of variants) {
         await AsyncStorage.setItem('@datalyr/visitor_id', 'visitor_from_earlier_launch');
         await attributionManager.detectInstall();
         hang();
-        await launch(createSDK, { deferredLookupTimeoutRetry: true });
+        await launch(createSDK);
         expect(deferredBodies).toHaveLength(1);
       });
     });

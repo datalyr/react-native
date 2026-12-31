@@ -50,11 +50,17 @@ export const STORAGE_KEYS = {
   // share one AsyncStorage namespace).
   DEFERRED_LOOKUP_RESOLVED: '@datalyr/deferred_lookup_resolved',
   DEFERRED_LOOKUP_ATTEMPTS: '@datalyr/deferred_lookup_attempts',
+  // Whether a lookup may have reached the server without a usable answer (true/false), and
+  // how many requests went out in all. No id is stored with them.
+  DEFERRED_LOOKUP_SENT: '@datalyr/deferred_lookup_sent',
+  DEFERRED_LOOKUP_REQUESTS: '@datalyr/deferred_lookup_requests',
   // Set when the server declined the lookup for ATT while the native module was missing
   // (no ATT status to send); lookups are skipped until the module reports a status.
   DEFERRED_LOOKUP_NEEDS_ATT_STATUS: '@datalyr/deferred_lookup_needs_att_status',
   // Set once the IP echo token was asked for on this install (at most once per install).
   IP_ECHO_ATTEMPTED: '@datalyr/ip_echo_attempted',
+  // app_install went out before Apple Search Ads answered: `$asa_attribution` follows once.
+  ASA_FOLLOW_UP_OWED: '@datalyr/asa_follow_up_owed',
   // iOS: tracking was allowed mid-launch, so that launch's events went without the IDFA.
   ATT_ID_WITHHELD: '@datalyr/att_id_withheld',
 } as const;

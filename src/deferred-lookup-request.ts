@@ -11,6 +11,15 @@
 export const DEFERRED_LOOKUP_TIMEOUT_MS = 10000;
 
 /**
+ * A lookup that got no usable answer is asked again in the same launch when the network
+ * returns or the app comes forward: only this soon after the install, this far apart, and up
+ * to this many requests per install (next to the limit on counted attempts).
+ */
+export const ASK_AGAIN_MAX_INSTALL_AGE_MINUTES = 60;
+export const ASK_AGAIN_SPACING_MS = 30_000;
+export const ASK_AGAIN_MAX_REQUESTS = 6;
+
+/**
  * Why a lookup produced no usable answer:
  * - `timeout`: no response headers within DEFERRED_LOOKUP_TIMEOUT_MS, or a body that never ended
  * - `network`: the request failed before any answer (offline, DNS, TLS, reset)
