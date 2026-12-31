@@ -940,10 +940,25 @@ export class AttributionManager {
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, attempts + 1);
   }
 
-  /** A request is about to go out and may reach the server. Every one, the timeout retry too. */
-  async recordDeferredLookupSent(): Promise<void> {
+  /**
+   * A request is about to go out and may reach the server. Every one, the timeout retry too.
+   * Call it before recordDeferredLookupAttempt(). Returns whether an earlier request may have
+   * reached the server, for reopenDeclinedDeferredLookup().
+   */
+  async recordDeferredLookupSent(): Promise<boolean> {
+    const before = await this.mayHaveReachedServer();
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, true);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, (await this.deferredLookupRequests()) + 1);
+    return before;
+  }
+
+  private async mayHaveReachedServer(): Promise<boolean> {
+    const [sent, attempts] = await Promise.all([
+      this.lookupValue<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_SENT),
+      this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS),
+    ]);
+    // Versions before this one stored only the attempts, each for a request that was sent.
+    return sent ?? (attempts || 0) > 0;
   }
 
   /** Requests issued on this install, the timeout retries included. */
@@ -969,23 +984,20 @@ export class AttributionManager {
    * Reads the state at the moment of the call.
    */
   closeDeferredLookupIfSent(): Promise<void> {
-    const state = Promise.all([
-      this.lookupValue<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_SENT),
-      this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS),
-    ]);
+    const sent = this.mayHaveReachedServer();
     this.closingDeferredLookup = this.closingDeferredLookup.then(async () => {
-      const [sent, attempts] = await state;
-      // Versions before this one stored only the attempts, each for a request that was sent.
-      if (sent ?? (attempts || 0) > 0) await this.markDeferredLookupResolved();
+      if (await sent) await this.markDeferredLookupResolved();
     });
     return this.closingDeferredLookup;
   }
 
   /**
    * The server declined to look (`att_not_authorized`): as if the request was never sent. A
-   * reset() while it was in the air closed the lookup; that is undone.
+   * reset() while it was in the air closed the lookup; that is undone. Not when an earlier
+   * request may have reached the server (`sentBefore`): its answer may be about the user who left.
    */
-  async reopenDeclinedDeferredLookup(): Promise<void> {
+  async reopenDeclinedDeferredLookup(sentBefore: boolean): Promise<void> {
+    if (sentBefore) return;
     await this.closingDeferredLookup;
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, false);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, null);

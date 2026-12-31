@@ -85,7 +85,9 @@ beforeEach(async () => {
   answers = [];
   sent = [];
   installFetch();
-  jest.spyOn(Math, 'random').mockReturnValue(0);
+  // Not 0 or 0.999: Jest sorts source maps around a random element, and an extreme value makes
+  // that recursion overflow the stack.
+  jest.spyOn(Math, 'random').mockReturnValue(0.01);
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -335,7 +337,7 @@ describe('review fixes (A–D)', () => {
   });
 
   it('C: the queue waits Retry-After plus up to 25% jitter, never less', async () => {
-    (Math.random as jest.Mock).mockReturnValue(0.999);
+    (Math.random as jest.Mock).mockReturnValue(0.99);
     answers = [{ status: 503, body: {}, retryAfter: '120' }];
     const q = await newQueue();
     try {
@@ -348,7 +350,6 @@ describe('review fixes (A–D)', () => {
   });
 
   it('C: the plain backoff is spread over 0.5x to 1.0x', async () => {
-    (Math.random as jest.Mock).mockReturnValue(0);
     answers = [{ status: 500, body: {} }];
     const q = await newQueue();
     try {
@@ -356,7 +357,7 @@ describe('review fixes (A–D)', () => {
       await q.flush();
       const wait = q.getStats().retryInMs;
       expect(wait).toBeGreaterThan(2400);
-      expect(wait).toBeLessThanOrEqual(2500);
+      expect(wait).toBeLessThanOrEqual(2525);
     } finally { q.destroy(); }
   });
 

@@ -1118,10 +1118,8 @@ export class DatalyrSDKCore {
     // Spend the attempt before the request goes out: a request that never returns (app
     // killed mid-flight, hung connection) must still count against the bound.
     // The one timeout retry belongs to the same attempt and spends nothing.
-    await Promise.all([
-      attributionManager.recordDeferredLookupSent(),
-      isTimeoutRetry ? undefined : attributionManager.recordDeferredLookupAttempt(),
-    ]);
+    const sentBefore = await attributionManager.recordDeferredLookupSent();
+    if (!isTimeoutRetry) await attributionManager.recordDeferredLookupAttempt();
     // install_time rides on the IP echo opt-in (ipEchoHost set): a default config sends
     // exactly the lookup body it sent before.
     const installTime = ipEchoUrl(this.state.config.ipEchoHost)
@@ -1239,7 +1237,7 @@ export class DatalyrSDKCore {
     if (result.found === false && result.reason === ATT_NOT_AUTHORIZED_REASON) {
       // The timeout retry spent no attempt, so it has none to give back.
       if (!isTimeoutRetry) await attributionManager.refundDeferredLookupAttempt();
-      await attributionManager.reopenDeclinedDeferredLookup();
+      await attributionManager.reopenDeclinedDeferredLookup(sentBefore);
       this.deferredLookupAwaitingAtt = true;
       if (attStatus === undefined) {
         await this.u.Storage.setItem(this.u.STORAGE_KEYS.DEFERRED_LOOKUP_NEEDS_ATT_STATUS, true);

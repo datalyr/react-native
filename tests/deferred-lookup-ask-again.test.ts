@@ -557,6 +557,27 @@ describe('reset()', () => {
     expect(matches()).toHaveLength(1);
   });
 
+  it.each(['after', 'during'])('a request that may have arrived, then att_not_authorized, reset() %s it: not asked for the next user', async (when) => {
+    respond = fails;
+    const sdk = await launch();
+    await sdk.identify('user_a');
+    await wait(MINUTE);
+    const air = held();
+    foreground();
+    await wait(1000);
+    expect(lookups).toHaveLength(2);
+    if (when === 'during') await sdk.reset();
+    air.settle({ found: false, reason: 'att_not_authorized' });
+    await wait(1000);
+    if (when === 'after') await sdk.reset();
+    await sdk.identify('user_b');
+    respond = async () => answer(MATCH);
+    att = 3;
+    await tryEverything();
+    expect(lookups).toHaveLength(2);
+    expect(matches()).toHaveLength(0);
+  });
+
   it('only never sent: stays open, asked with the new id', async () => {
     mockPhone = { isConnected: false, isInternetReachable: false, type: 'none' };
     const sdk = await launch();
