@@ -135,7 +135,7 @@ export interface DatalyrConfig {
    * Optional (iOS install lookup): when the first lookup times out within the first hour
    * after install, send it once more in the background after `app_install`, as the iOS
    * SDK does. The retry spends no lookup attempt and never lengthens initialize().
-   * Default: false.
+   * Default: true. Set to false to wait for a later try.
    */
   deferredLookupTimeoutRetry?: boolean;
 

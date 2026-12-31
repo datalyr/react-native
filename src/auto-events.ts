@@ -23,6 +23,8 @@ export interface EventMoment {
   sessionId?: string;
   timestamp: number;
   identity?: Identity;
+  /** The attribution of that user, when the current one is not theirs. */
+  attribution?: Record<string, any>;
 }
 
 type TrackEvent = (eventName: string, properties: Record<string, any>, moment?: EventMoment) => Promise<void>;

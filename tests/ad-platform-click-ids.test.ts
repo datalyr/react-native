@@ -227,7 +227,7 @@ for (const [variant, createSDK] of variants) {
 
     it('sends them on $web_attribution_matched and persists them', async () => {
       const sdk = createSDK();
-      const trackSpy = jest.spyOn(sdk, 'track');
+      const trackSpy = jest.spyOn(sdk as any, 'trackAt');
       try {
         await sdk.initialize({
           apiKey: 'dk_test', flushInterval: 999999, enableAutoEvents: false,

@@ -323,9 +323,10 @@ export class EventQueue {
   }
 
   /**
-   * Add an event to the queue
+   * Add an event to the queue. True once it is on disk, false when that failed: it is then only
+   * in memory, sent from there if the app lives long enough.
    */
-  async enqueue(payload: EventPayload): Promise<void> {
+  async enqueue(payload: EventPayload): Promise<boolean> {
     // An event tracked around destroy() (session_end) reaches the old queue late. A newer
     // queue takes it; without one it is saved with the rest for the next initialize().
     if (this.destroyed && EventQueue.latest && EventQueue.latest !== this) {
@@ -352,12 +353,13 @@ export class EventQueue {
     }
 
     // Persist to storage
-    await this.persistQueue();
+    const saved = await this.persistQueue();
 
     // Try to flush immediately if online
     if (this.isOnline && !this.isProcessing) {
       this.processQueue();
     }
+    return saved;
   }
 
   /** Take events out until the queue is within its limits: the oldest ordinary event first. */

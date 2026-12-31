@@ -64,8 +64,9 @@ interface DatalyrNativeModule {
     att_status_at_process_start?: number;
   } | null>;
 
-  // Apple Search Ads Methods (iOS only)
-  getAppleSearchAdsAttribution(): Promise<AppleSearchAdsAttribution | null>;
+  // Apple Search Ads Methods (iOS only). `http_status` only when Apple answered with an error
+  // (1.11.0 and older native code answers null for every failure).
+  getAppleSearchAdsAttribution(): Promise<(AppleSearchAdsAttribution & { http_status?: number }) | null>;
 
   // First-launch install signals (1.8.0+ native code; absent on older builds)
   getInstallSignals?(): Promise<InstallSignals | null>;
@@ -146,9 +147,10 @@ export const AppleSearchAdsNativeBridge = {
   /**
    * Get Apple Search Ads attribution data
    * Uses AdServices framework (iOS 14.3+)
-   * Returns null if user didn't come from Apple Search Ads or on older iOS
+   * Returns null when there is no answer (a failed request, older iOS), and `http_status`
+   * when Apple answered with an error.
    */
-  async getAttribution(): Promise<AppleSearchAdsAttribution | null> {
+  async getAttribution(): Promise<(AppleSearchAdsAttribution & { http_status?: number }) | null> {
     if (!DatalyrNative || Platform.OS !== 'ios') return null;
 
     try {

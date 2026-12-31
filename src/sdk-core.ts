@@ -32,7 +32,13 @@ import {
   leadProperties,
 } from './ecommerce-properties';
 import { SDK_VERSION } from './version';
-import { sendDeferredLookup, httpFailure } from './deferred-lookup-request';
+import {
+  ASK_AGAIN_MAX_INSTALL_AGE_MINUTES,
+  ASK_AGAIN_MAX_REQUESTS,
+  ASK_AGAIN_SPACING_MS,
+  sendDeferredLookup,
+  httpFailure,
+} from './deferred-lookup-request';
 import {
   IP_V4_TOKEN_FIELD,
   appAccountTokenFromAnonymousId,
@@ -114,6 +120,7 @@ export interface PlatformUtils {
     LAST_IDENTITY_HASH: string;
     DEFERRED_LOOKUP_NEEDS_ATT_STATUS: string;
     IP_ECHO_ATTEMPTED: string;
+    ASA_FOLLOW_UP_OWED: string;
     ATT_ID_WITHHELD: string;
   };
 }
@@ -186,9 +193,21 @@ export class DatalyrSDKCore {
   private deferredLookupAwaitingAtt = false;
   // `$attribution_match` with reason att_not_authorized is reported once per launch.
   private attNotAuthorizedReported = false;
-  // Set by a first-hour lookup timeout (deferredLookupTimeoutRetry on); consumed by
-  // startOwedTimeoutRetry().
+  // Set by a first-hour lookup timeout (unless deferredLookupTimeoutRetry is false); consumed
+  // by startOwedTimeoutRetry().
   private owesTimeoutRetry = false;
+  // The last lookup of this launch got no usable answer: ask again when the network returns or
+  // the app comes forward (askDeferredLookupAgain).
+  private deferredLookupFailed = false;
+  private deferredLookupSentAt = 0;
+  private askAgainTimer: ReturnType<typeof setTimeout> | null = null;
+  // A lookup that was not sent for lack of a network is reported once per launch.
+  private offlineLookupReported = false;
+  // Who asked the last lookup of this launch. `left`: a signed-in user, who has logged out
+  // since. In memory only.
+  private deferredLookupAsker: (Omit<EventMoment, 'timestamp'> & { left: boolean }) | null = null;
+  // app_install went out before Apple Search Ads answered (STORAGE_KEYS.ASA_FOLLOW_UP_OWED).
+  private asaFollowUpOwed = false;
   /** The background timeout retry, when one was started (tests await it). */
   protected timeoutRetryTask: Promise<void> | null = null;
   /** The background send of a miss event that waits for the IP echo (tests await it). */
@@ -398,7 +417,7 @@ export class DatalyrSDKCore {
       // It starts below, once events are stored as they are tracked.
       if (this.state.config.enableAutoEvents) {
         this.autoEventsManager = new AutoEventsManager(
-          (eventName, eventData, moment) => this.trackAt(eventName, eventData, moment),
+          async (eventName, eventData, moment) => { await this.trackAt(eventName, eventData, moment); },
           this.state.config.autoEventConfig,
           // Canonical session id getter — unifies session_start/end's session_id with the
           // wire context.session_id (state.sessionId).
@@ -430,7 +449,7 @@ export class DatalyrSDKCore {
         }
       }
 
-      await this.initializePlatformIntegrations(config);
+      await this.initializePlatformIntegrations(config, stopped);
 
       // Cache advertiser info (IDFA/GAID, ATT status) once at init to avoid per-event native bridge calls
       const cachedBefore = this.cachedAdvertiserInfo;
@@ -492,6 +511,7 @@ export class DatalyrSDKCore {
         await attributionManager.markInstallTracked();
       } else if (attributionManager.isInstall()) {
         const installData = await attributionManager.trackInstall();
+        const withoutAsa = appleSearchAdsIntegration.isAvailable() && !appleSearchAdsIntegration.hasFetched();
         await this.track('app_install', {
           platform: this.platformName(),
           sdk_version: SDK_VERSION,
@@ -499,15 +519,18 @@ export class DatalyrSDKCore {
           ...installData,
           ...(attributionManager.getInstallClassification() ?? {}),
         });
+        if (withoutAsa) await this.u.Storage.setItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED, true);
         // commit the first-launch marker only AFTER app_install is durably enqueued —
         // a crash before this re-fires app_install next launch instead of losing it.
         await attributionManager.markInstallTracked();
       }
 
-      // The one retry of a lookup that timed out in the first hour (option, default off):
-      // after app_install and not awaited, so initialize() never waits for it.
+      // The one retry of a lookup that timed out in the first hour (unless the option is
+      // false): after app_install and not awaited, so initialize() never waits for it.
       this.startOwedTimeoutRetry();
-      
+
+      void this.loadAsaFollowUp(stopped);
+
       // Loud, once: on iOS without the native pods every SKAN / IDFA / Apple Search Ads
       // call is a silent no-op. Expo Go can't load them; a dev build with pod install can.
       if (
@@ -550,8 +573,11 @@ export class DatalyrSDKCore {
     await this.trackAt(eventName, eventData);
   }
 
-  /** track(), for an event that belongs to an earlier session and time (session_end). */
-  private async trackAt(eventName: string, eventData?: EventData, moment?: EventMoment): Promise<void> {
+  /**
+   * track(), for an event that belongs to an earlier session and time (session_end). True once
+   * the event is stored in the queue.
+   */
+  private async trackAt(eventName: string, eventData?: EventData, moment?: EventMoment): Promise<boolean> {
     try {
       if (!this.state.initialized) {
         // Queue events that arrive before init completes instead of dropping them
@@ -562,7 +588,7 @@ export class DatalyrSDKCore {
         } else {
           errorLog('Pre-init event queue full, dropping event:', eventName as unknown as Error);
         }
-        return;
+        return false;
       }
 
       // normalize (spaces → underscores) then validate against the fleet charset, so the
@@ -570,7 +596,7 @@ export class DatalyrSDKCore {
       const name = this.u.normalizeEventName(eventName);
       if (!this.u.validateEventName(name)) {
         errorLog(`Invalid event name: ${eventName}`);
-        return;
+        return false;
       }
 
       if (eventData && typeof eventData === 'object' && !Array.isArray(eventData)) {
@@ -578,14 +604,14 @@ export class DatalyrSDKCore {
       }
       if (!this.u.validateEventData(eventData)) {
         errorLog('Invalid event data provided');
-        return;
+        return false;
       }
 
       if (eventData) {
         const bytes = utf8ByteLength(JSON.stringify(eventData));
         if (bytes > MAX_EVENT_DATA_BYTES) {
           errorLog(`Dropping event '${name}': eventData is ${bytes} bytes (max ${MAX_EVENT_DATA_BYTES}); the server would reject it with 413`);
-          return;
+          return false;
         }
       }
 
@@ -599,7 +625,7 @@ export class DatalyrSDKCore {
       if (name !== 'session_start' && name !== 'session_end') void this.autoEventsManager?.onEvent(name);
 
       const payload = await this.createEventPayload(name, eventData, moment);
-      await this.eventQueue.enqueue(payload);
+      const saved = await this.eventQueue.enqueue(payload);
 
       // refresh the STORAGE session-activity time on real event activity (throttled to
       // 60s), so a session doesn't wrongly expire during a long continuous-foreground stretch —
@@ -607,9 +633,11 @@ export class DatalyrSDKCore {
       // (throttled) AsyncStorage write never blocks the track path.
       // Not when that session is over: the return would then continue it.
       if (!sessionOver) void this.u.touchSession();
+      return saved;
 
     } catch (error) {
       errorLog(`Error tracking event ${eventName}:`, error as Error);
+      return false;
     }
   }
 
@@ -993,12 +1021,24 @@ export class DatalyrSDKCore {
    * AttributionManager.shouldAttemptDeferredLookup).
    *
    * Every exit path either marks the lookup resolved (the server answered) or leaves it
-   * eligible for a later launch (nothing reached the server / nothing usable came back).
+   * eligible for a later try (nothing reached the server / nothing usable came back): when
+   * the network returns or the app comes forward (askDeferredLookupAgain), or on a later launch.
+   *
+   * A reset() while the request is in the air: when a signed-in user left, the outcome is sent
+   * once as theirs and nothing is merged; otherwise it is the current user's.
    */
-  private async fetchDeferredWebAttribution(isTimeoutRetry: boolean = false): Promise<void> {
+  private async fetchDeferredWebAttribution(isTimeoutRetry: boolean = false, isAskedAgain: boolean = false): Promise<void> {
+    let asker: DatalyrSDKCore['deferredLookupAsker'] = null;
+    // For an event about this lookup: undefined for the current user's.
+    const askersMoment = (): EventMoment | undefined => {
+      if (!asker?.left) return undefined;
+      const { sessionId, identity, attribution } = asker;
+      return { sessionId, identity, attribution, timestamp: Date.now() };
+    };
     // The one timeout retry marks every outcome it reports.
     const report = (matched: boolean, reason: string, extra: Record<string, any> = {}) =>
-      this.trackAttributionMatchOutcome(matched, reason, isTimeoutRetry ? { ...extra, timeout_retry: true } : extra);
+      this.trackAttributionMatchOutcome(matched, reason, isTimeoutRetry ? { ...extra, timeout_retry: true } : extra, askersMoment());
+    this.deferredLookupFailed = false;
     if (!this.state.config?.apiKey) {
       // Not an answer from the server — a later launch with a configured key retries.
       errorLog('API key not available for deferred attribution fetch — web→app match skipped');
@@ -1028,24 +1068,56 @@ export class DatalyrSDKCore {
       }
     }
 
-    // Spend the attempt before the request goes out: a request that never returns (app
-    // killed mid-flight, hung connection) must still count against the bound.
-    // The one timeout retry belongs to the same attempt and spends nothing.
-    if (!isTimeoutRetry) {
-      await attributionManager.recordDeferredLookupAttempt();
-    }
-    // install_time rides on the IP echo opt-in (ipEchoHost set): a default config sends
-    // exactly the lookup body it sent before.
-    const installTime = ipEchoUrl(this.state.config.ipEchoHost)
-      ? installTimeString(attributionManager.installTimeMsValue())
-      : undefined;
-
     // Fetched before the request so a device-info failure surfaces here, not as a
     // half-built body. getDeviceInfo() is cached after first resolution.
     const deviceSignals = await this.u.getDeviceInfo().catch(() => ({
       osVersion: undefined, model: undefined, locale: undefined, timezone: undefined,
     } as any));
 
+    // Without a connection the request cannot leave the phone: no attempt is spent, and it is
+    // sent when the network returns. "Not reachable" is a guess (see initializeNetworkMonitoring),
+    // so that does not count as offline.
+    if (!networkStatusManager.getState().isConnected) {
+      debugLog('Deferred attribution lookup not sent: the phone is offline');
+      this.deferredLookupFailed = true;
+      if (!this.offlineLookupReported) {
+        this.offlineLookupReported = true;
+        await report(false, 'request_failed', { error_class: 'network', elapsed_ms: 0 });
+      }
+      return;
+    }
+
+    // Spend the attempt before the request goes out: a request that never returns (app
+    // killed mid-flight, hung connection) must still count against the bound.
+    // The one timeout retry belongs to the same attempt and spends nothing.
+    await Promise.all([
+      attributionManager.recordDeferredLookupSent(),
+      isTimeoutRetry ? undefined : attributionManager.recordDeferredLookupAttempt(),
+    ]);
+    // install_time rides on the IP echo opt-in (ipEchoHost set): a default config sends
+    // exactly the lookup body it sent before.
+    const installTime = ipEchoUrl(this.state.config.ipEchoHost)
+      ? installTimeString(attributionManager.installTimeMsValue())
+      : undefined;
+
+    // A reset() while this was prepared may have closed the lookup: an earlier request may have
+    // reached the server for the user who left, so it is not sent for the next one.
+    let resets: number;
+    do {
+      ({ resets } = this);
+      if (!(await attributionManager.isDeferredLookupOpen())) return;
+    } while (this.resets !== resets);
+
+    // Read together, right before the request: a reset() from here on finds it in the air.
+    asker = {
+      sessionId: this.state.sessionId,
+      identity: this.identity(),
+      attribution: attributionManager.getAttributionData(),
+      left: false,
+    };
+    const { anonymousId } = this.state;
+    this.deferredLookupAsker = asker;
+    this.deferredLookupSentAt = Date.now();
     const sent = await sendDeferredLookup('https://api.datalyr.com/attribution/deferred-lookup', {
       method: 'POST',
       headers: {
@@ -1065,7 +1137,7 @@ export class DatalyrSDKCore {
         // The install's own id: the server records a click claim as owned by this
         // device, so a retry from the same install is recognised as its own instead of
         // being refused as a second install on the same IP.
-        ...(this.state.anonymousId ? { anonymous_id: this.state.anonymousId } : {}),
+        ...(anonymousId ? { anonymous_id: anonymousId } : {}),
         ...(attStatus !== undefined ? { att_status: attStatus } : {}),
         // The install's first SDK launch (ISO 8601 UTC, ms), on the first lookup and on
         // every retry, so a late lookup can be judged against the install moment. Only
@@ -1076,17 +1148,19 @@ export class DatalyrSDKCore {
 
     if (!sent.ok) {
       // Transport-level failure (offline, captive portal, timeout) — the ordinary state
-      // right after a store install. Nothing was answered, so the lookup stays eligible
-      // and a later launch inside the match window retries it.
-      errorLog('Deferred attribution lookup did not reach the server — retrying on a later launch', sent.error as Error);
+      // right after a store install. Nothing was answered, so the lookup stays eligible: it is
+      // asked again in this launch (askDeferredLookupAgain) or a later one.
+      errorLog('Deferred attribution lookup got no answer; retrying later', sent.error as Error);
+      this.deferredLookupFailed = true;
       // Still reported: a workspace whose misses are overwhelmingly `request_failed` has a
       // connectivity problem, not an attribution problem, and those need different fixes.
       // error_class (timeout / network) and elapsed_ms tell the two apart.
-      // A slow answer used to wait for the next launch. With deferredLookupTimeoutRetry on,
-      // a first-hour timeout is asked once more, after app_install, in the background.
+      // Unless deferredLookupTimeoutRetry is false, a first-hour timeout is asked once more,
+      // after app_install, in the background. Not one that was itself asked again.
       if (
         !isTimeoutRetry &&
-        this.state.config.deferredLookupTimeoutRetry === true &&
+        !isAskedAgain &&
+        this.state.config.deferredLookupTimeoutRetry !== false &&
         shouldRetryAfterTimeout(sent.failure.error_class, attributionManager.installAgeMinutes())
       ) {
         this.owesTimeoutRetry = true;
@@ -1101,12 +1175,13 @@ export class DatalyrSDKCore {
       // install — a disabled route (410), a rejected key (401) or a malformed request will
       // not start working inside the server's match window.
       const retryable = response.status >= 500 || response.status === 408 || response.status === 429;
+      this.deferredLookupFailed = retryable;
       if (!retryable) {
         await attributionManager.markDeferredLookupResolved();
       }
       errorLog(
         `Deferred attribution lookup failed with status ${response.status}` +
-        (retryable ? ' — retrying on a later launch' : ' — not retryable, no further attempts'),
+        (retryable ? '; retrying later' : ' — not retryable, no further attempts'),
       );
       await report(false, 'request_failed', { ...httpFailure(response.status, sent.elapsedMs) });
       return;
@@ -1120,7 +1195,8 @@ export class DatalyrSDKCore {
       // Bounded: app_install waits for this lookup.
       result = await withTimeLimit(response.json(), LOOKUP_BODY_LIMIT_MS, 'Reading the install lookup answer');
     } catch (error) {
-      errorLog('Deferred attribution lookup returned an unparseable body — retrying on a later launch', error as Error);
+      errorLog('Deferred attribution lookup returned an unparseable body; retrying later', error as Error);
+      this.deferredLookupFailed = true;
       await report(false, 'request_failed', {
         error_class: error instanceof TimeLimitError ? 'timeout' : 'decode',
         elapsed_ms: Date.now() - sent.startedAt,
@@ -1135,6 +1211,7 @@ export class DatalyrSDKCore {
     if (result.found === false && result.reason === ATT_NOT_AUTHORIZED_REASON) {
       // The timeout retry spent no attempt, so it has none to give back.
       if (!isTimeoutRetry) await attributionManager.refundDeferredLookupAttempt();
+      await attributionManager.reopenDeclinedDeferredLookup();
       this.deferredLookupAwaitingAtt = true;
       if (attStatus === undefined) {
         await this.u.Storage.setItem(this.u.STORAGE_KEYS.DEFERRED_LOOKUP_NEEDS_ATT_STATUS, true);
@@ -1156,7 +1233,15 @@ export class DatalyrSDKCore {
     const missReason = result.found === false ? (result.reason || 'no_candidates') : null;
     const installAge = attributionManager.installAgeMinutes();
     const freshNoCandidates = missReason === 'no_candidates' && installAge !== null && installAge < 60;
-    if (!freshNoCandidates) {
+    // Same guard as the email path: identity-only results and results pointing at our own
+    // visitor id are not web touches — do not merge and do not fire the bridge event.
+    const found = result.found ? result.attribution : undefined;
+    const notATouch = !found ? null
+      : found.identity_only === true ? 'identity_only'
+        : found.visitor_id && [anonymousId, this.state.anonymousId].includes(found.visitor_id) ? 'self_match' : null;
+    // A match is marked below, once its event is stored: marked first, an app killed in
+    // between would lose the match for good.
+    if (!freshNoCandidates && (!found || notATouch)) {
       await attributionManager.markDeferredLookupResolved();
     }
 
@@ -1196,25 +1281,19 @@ export class DatalyrSDKCore {
         utm_source: webAttribution.utm_source,
       });
 
-      // Same guard as the email path: identity-only results and results
-      // pointing at our own visitor id are not web touches — do not merge
-      // and do not fire the bridge event.
-      if (webAttribution.identity_only === true) {
-        debugLog('Deferred web attribution is identity-only — skipping bridge event');
-        await report(false, 'identity_only');
-        return;
-      }
-      if (webAttribution.visitor_id && webAttribution.visitor_id === this.state.anonymousId) {
-        debugLog('Deferred web attribution visitor is our own visitor id — skipping bridge event');
-        await report(false, 'self_match');
+      if (notATouch) {
+        debugLog(`Deferred web attribution is not a web touch (${notATouch}) — skipping bridge event`);
+        await report(false, notATouch);
         return;
       }
 
-      // Merge web attribution into current session
-      await attributionManager.mergeWebAttribution(webAttribution);
+      // Merge web attribution into current session, and build the event with it in the same
+      // step: a reset() comes before both or after both.
+      const moment = askersMoment();
+      const merged = moment ? undefined : attributionManager.mergeWebAttribution(webAttribution);
 
       // Track match event for analytics
-      await this.track('$web_attribution_matched', {
+      const stored = this.trackAt('$web_attribution_matched', {
         web_visitor_id: webAttribution.visitor_id,
         web_user_id: webAttribution.user_id,
         fbclid: webAttribution.fbclid,
@@ -1244,7 +1323,13 @@ export class DatalyrSDKCore {
         site_source_name: webAttribution.site_source_name,
         web_timestamp: webAttribution.timestamp,
         match_method: 'ip',
-      });
+      }, moment);
+      await merged;
+      if (await stored) {
+        await attributionManager.markDeferredLookupResolved();
+      } else {
+        errorLog('The web match could not be stored; the lookup stays open for a later launch');
+      }
 
       // Paired with the miss branches above: together these make
       // matched / (matched + missed) computable per workspace and per day.
@@ -1255,7 +1340,7 @@ export class DatalyrSDKCore {
         match_window_minutes: webAttribution.match_window_minutes,
       });
 
-      debugLog('Successfully merged deferred web attribution');
+      debugLog('Deferred web attribution handled');
 
     } catch (error) {
       // The server already answered, so this is a local merge/track failure, not a reason
@@ -1264,11 +1349,6 @@ export class DatalyrSDKCore {
     }
   }
 
-  /**
-   * Run the deferred lookup if it is still eligible (iOS only; inside the match window,
-   * not answered, attempts left). Only one runs at a time: a call while one is in flight
-   * joins it instead of issuing a second request.
-   */
   /** True the first time on this install, then false: the IP echo is asked at most once. */
   private async claimIpEchoAttempt(): Promise<boolean> {
     try {
@@ -1282,7 +1362,7 @@ export class DatalyrSDKCore {
 
   /**
    * Starts the background retry owed by a first-hour timeout (deferredLookupTimeoutRetry
-   * on), if any. It joins a lookup already in flight, then runs only while the lookup is
+   * not false), if any. It joins a lookup already in flight, then runs only while the lookup is
    * still unanswered. Not awaited by initialize(). Returns the task, or null.
    */
   private startOwedTimeoutRetry(): Promise<void> | null {
@@ -1306,13 +1386,19 @@ export class DatalyrSDKCore {
     return task;
   }
 
-  private runDeferredLookupIfEligible(): Promise<void> {
+  /**
+   * Run the deferred lookup if it is still eligible (iOS only; inside the match window,
+   * not answered, attempts left). Only one runs at a time: a call while one is in flight
+   * joins it instead of issuing a second request.
+   */
+  private runDeferredLookupIfEligible(isAskedAgain: boolean = false): Promise<void> {
     if (Platform.OS !== 'ios') return Promise.resolve();
     if (this.deferredLookupInFlight) return this.deferredLookupInFlight;
     const run = (async () => {
       try {
+        if (isAskedAgain && await attributionManager.deferredLookupRequests() >= ASK_AGAIN_MAX_REQUESTS) return;
         if (await attributionManager.shouldAttemptDeferredLookup()) {
-          await this.fetchDeferredWebAttribution();
+          await this.fetchDeferredWebAttribution(false, isAskedAgain);
         }
       } catch (error) {
         errorLog('Deferred attribution lookup failed:', error as Error);
@@ -1322,6 +1408,57 @@ export class DatalyrSDKCore {
     })();
     this.deferredLookupInFlight = run;
     return run;
+  }
+
+  /**
+   * The network returned or the app came forward: ask the lookup again if the last one of this
+   * launch got no usable answer (offline, a timeout, a 5xx, an unreadable body). Not after an
+   * answer: a fresh `no_candidates` waits for the next launch, `att_not_authorized` for a grant.
+   * Within an hour of the install, 30 s apart, on top of the usual eligibility.
+   */
+  private async askDeferredLookupAgain(networkReturned: boolean): Promise<void> {
+    if (Platform.OS !== 'ios') return;
+    try {
+      while (this.deferredLookupInFlight) await this.deferredLookupInFlight;
+      if (!this.deferredLookupFailed || !this.state.initialized) return;
+      const age = attributionManager.installAgeMinutes();
+      if (age === null || age >= ASK_AGAIN_MAX_INSTALL_AGE_MINUTES) return;
+      const sinceLast = Date.now() - this.deferredLookupSentAt;
+      if (sinceLast >= 0 && sinceLast < ASK_AGAIN_SPACING_MS) {
+        // The app comes forward again by itself; a network that is back does not return again.
+        if (networkReturned && !this.askAgainTimer) {
+          this.askAgainTimer = setTimeout(() => {
+            this.askAgainTimer = null;
+            void this.askDeferredLookupAgain(true);
+          }, ASK_AGAIN_SPACING_MS - sinceLast);
+        }
+        return;
+      }
+      await this.runDeferredLookupIfEligible(true);
+    } catch (error) {
+      errorLog('Asking the deferred attribution lookup again failed:', error as Error);
+    }
+  }
+
+  /** Whether an earlier launch or this one still owes `$asa_attribution`; sends it if it can. */
+  private async loadAsaFollowUp(stopped: () => boolean): Promise<void> {
+    if (!appleSearchAdsIntegration.isAvailable()) return;
+    const owed = await this.u.Storage.getItem<boolean>(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
+    if (stopped()) return;
+    this.asaFollowUpOwed = owed === true;
+    await this.sendOwedAsaFollowUp();
+  }
+
+  /**
+   * Apple Search Ads answered after app_install went out: send its answer once, as
+   * `$asa_attribution`. createEventPayload adds the asa_* fields.
+   */
+  private async sendOwedAsaFollowUp(): Promise<void> {
+    if (!this.asaFollowUpOwed || !this.state.initialized || !appleSearchAdsIntegration.hasFetched()) return;
+    this.asaFollowUpOwed = false;
+    if (appleSearchAdsIntegration.hasAttribution() &&
+      !(await this.trackAt('$asa_attribution', { ...(attributionManager.getInstallClassification() ?? {}) }))) return;
+    await this.u.Storage.removeItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
   }
 
   /**
@@ -1416,6 +1553,7 @@ export class DatalyrSDKCore {
     matched: boolean,
     reason: string,
     extra: Record<string, any> = {},
+    moment?: EventMoment,
   ): Promise<void> {
     try {
       const data: Record<string, any> = {
@@ -1427,7 +1565,8 @@ export class DatalyrSDKCore {
       for (const [k, v] of Object.entries(extra)) {
         if (v !== undefined && v !== null) data[k] = v;
       }
-      await this.track('$attribution_match', data);
+      if (moment) await this.trackAt('$attribution_match', data, moment);
+      else await this.track('$attribution_match', data);
     } catch (error) {
       // Telemetry must never be able to break the bridge it is measuring.
       errorLog('Failed to record attribution match outcome:', error as Error);
@@ -1497,6 +1636,10 @@ export class DatalyrSDKCore {
       const leaving = this.identity();
       const { sessionId } = this.state;
 
+      // An install lookup still in the air was asked by the user who leaves.
+      if (this.deferredLookupAsker && leaving.userId && !leaving.provisional) this.deferredLookupAsker.left = true;
+      const lookupClosed = attributionManager.closeDeferredLookupIfSent();
+
       // Events that wait for the end of a slow start stay the leaving user's. Before the ids
       // are loaded they cannot be told apart, so they are dropped.
       this.preInitQueue = leaving.anonymousId
@@ -1530,6 +1673,7 @@ export class DatalyrSDKCore {
         // It keeps identify(email) from asking twice for the attribution just cleared.
         await this.u.Storage.removeItem(WEB_ATTRIBUTION_CHECKED_KEY);
         await cleared;
+        await lookupClosed;
         // initialize() stores the ids when it has not loaded any yet, and may just have
         // loaded the attribution again.
         if (early) await this.clearAttribution();
@@ -2165,7 +2309,7 @@ export class DatalyrSDKCore {
     // Read before the first wait: a reset() or identify() right after this event is not its own.
     const identity = moment?.identity ?? this.identity();
     const sessionId = moment?.sessionId ?? this.state.sessionId;
-    const attributionData = attributionManager.getAttributionData();
+    const attributionData = moment?.attribution ?? attributionManager.getAttributionData();
     const deviceInfo = await this.u.getDeviceInfo();
     const deviceContext = await this.u.createDeviceContext();
 
@@ -2412,6 +2556,7 @@ export class DatalyrSDKCore {
             // Ignore errors for network status events
           });
         }
+        if (isOnline && !wasOnline) void this.askDeferredLookupAgain(true);
       });
 
       debugLog(`Network monitoring initialized, online: ${this.state.isOnline}`);
@@ -2460,6 +2605,7 @@ export class DatalyrSDKCore {
           if (Platform.OS === 'ios') {
             await this.refreshAdvertiserInfo();
             void this.rerunDeferredLookupIfAttGranted();
+            void this.askDeferredLookupAgain(false);
           }
         }
       });
@@ -2503,6 +2649,10 @@ export class DatalyrSDKCore {
         this.networkStatusUnsubscribe();
         this.networkStatusUnsubscribe = null;
       }
+
+      if (this.askAgainTimer) clearTimeout(this.askAgainTimer);
+      this.askAgainTimer = null;
+      this.deferredLookupFailed = false;
 
       // Destroy network status manager
       networkStatusManager.destroy();
@@ -2606,12 +2756,14 @@ export class DatalyrSDKCore {
   }
 
   /** Network monitoring and platform integrations, independent, run in parallel. */
-  protected async initializePlatformIntegrations(config: DatalyrConfig): Promise<void> {
+  protected async initializePlatformIntegrations(config: DatalyrConfig, stopped: () => boolean = () => false): Promise<void> {
     const platformInitPromises: Promise<void>[] = [
       // Network monitoring
       this.withinStartup('Reading the network status', this.initializeNetworkMonitoring()),
       // Apple Search Ads (iOS only)
-      this.withinStartup('Apple Search Ads', appleSearchAdsIntegration.initialize(config.debug)),
+      this.withinStartup('Apple Search Ads', appleSearchAdsIntegration.initialize(config.debug, () => {
+        if (!stopped()) void this.sendOwedAsaFollowUp();
+      })),
       // Google Play Install Referrer (Android only)
       this.withinStartup('Play install referrer', playInstallReferrerIntegration.initialize()),
       // register for SKAdNetwork / AdAttributionKit attribution once at init (iOS-only;
