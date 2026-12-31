@@ -83,14 +83,16 @@ it('an advertising id that arrives late is used from then on', async () => {
   expect(sent.find((e) => e.event === 'click').properties.gaid).toBe('late-id');
 });
 
-it('a Play referrer without click ids does not erase the ones already known', async () => {
+it('an organic Play referrer adds nothing to a stored ad', async () => {
   void sdk.initialize({ apiKey: 'dk_test', enableAutoEvents: false });
   await jest.advanceTimersByTimeAsync(1000);
   await sdk.setAttributionData({ gbraid: 'from_link', utm_campaign: 'spring' });
   (playInstallReferrerIntegration as any).referrerData = { referrerUrl: 'utm_medium=organic', utmMedium: 'organic' };
   await sdk.track('click');
   await jest.advanceTimersByTimeAsync(100);
-  expect(sent.find((e) => e.event === 'click').properties).toMatchObject({ gbraid: 'from_link', utm_campaign: 'spring', utm_medium: 'organic' });
+  const { properties } = sent.find((e) => e.event === 'click');
+  expect(properties).toMatchObject({ gbraid: 'from_link', utm_campaign: 'spring' });
+  expect(properties.utm_medium).toBeUndefined();
 });
 
 it('iOS: a first tracking status that never comes does not stop sending', async () => {

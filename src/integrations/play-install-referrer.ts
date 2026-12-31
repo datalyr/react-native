@@ -7,8 +7,10 @@
  * How it works:
  * 1. User clicks ad/link with UTM parameters
  * 2. Google Play Store stores the referrer URL
- * 3. On first app launch, SDK retrieves the referrer
+ * 3. On first app launch, SDK retrieves the referrer; after an error it asks twice more
  * 4. Attribution data (utm_source, utm_medium, gclid, etc.) is extracted
+ * 5. The answer is stored, and later launches read it from there, until 90 days after the
+ *    install or until a signed-in user logs out
  *
  * Requirements:
  * - Android only (returns null on iOS)
@@ -26,7 +28,18 @@
  */
 
 import { Platform, NativeModules } from 'react-native';
-import { debugLog, errorLog, parseQueryString } from '../utils';
+import { debugLog, errorLog, parseQueryString, Storage, STORAGE_KEYS } from '../utils';
+import { attributionManager } from '../attribution';
+
+/** Google Play itself keeps the answer this long. */
+const PLAY_REFERRER_MAX_AGE_MS = 90 * 24 * 3600 * 1000;
+
+/** The waits before the second and the third try: about 2 and 6 seconds after the first. */
+export const PLAY_REFERRER_RETRY_DELAYS_MS = [2000, 4000];
+
+// Rejection codes of the native module that another try cannot help. Any other failure is an
+// error, and so is a plain null: native code of 1.11.0 and older gives no reason.
+const NO_RETRY_CODES = ['PLAY_REFERRER_NOT_AVAILABLE', 'PLAY_REFERRER_NO_ANSWER'];
 
 export interface PlayInstallReferrer {
   // Raw referrer URL from Play Store
@@ -70,7 +83,8 @@ const { DatalyrPlayInstallReferrer } = NativeModules as {
  */
 class PlayInstallReferrerIntegration {
   private referrerData: PlayInstallReferrer | null = null;
-  private initialized = false;
+  private run = 0;
+  private retired = false;
 
   /**
    * Check if Play Install Referrer is available
@@ -80,60 +94,82 @@ class PlayInstallReferrerIntegration {
   }
 
   /**
-   * Initialize and fetch install referrer data
-   * Should be called once on first app launch
+   * Load the stored answer, or ask Google Play. Waits for the first try only; the tries after an
+   * error run in the background. `onAnswer` is called once Google Play has answered.
    */
-  async initialize(): Promise<void> {
-    if (this.initialized) return;
-
+  async initialize(onAnswer?: () => void): Promise<void> {
     if (!this.isAvailable()) {
       debugLog('[PlayInstallReferrer] Not available (iOS or native module missing)');
       return;
     }
 
-    try {
-      this.referrerData = await this.fetchInstallReferrer();
-      this.initialized = true;
+    const run = ++this.run;
+    const [stored, retired] = await Promise.all([
+      Storage.getItem<PlayInstallReferrer>(STORAGE_KEYS.PLAY_REFERRER),
+      Storage.getItem<boolean>(STORAGE_KEYS.PLAY_REFERRER_RETIRED),
+    ]);
+    this.retired ||= retired === true;
+    this.referrerData ??= stored;
+    // Once retired, only an app_install that is still to be sent needs the answer.
+    if (this.referrerData || (this.retired && !attributionManager.isInstall())) return;
 
-      if (this.referrerData) {
-        debugLog('[PlayInstallReferrer] Install referrer fetched:', {
-          utmSource: this.referrerData.utmSource,
-          utmMedium: this.referrerData.utmMedium,
-          hasGclid: !!this.referrerData.gclid,
-          hasGbraid: !!this.referrerData.gbraid,
-          hasWbraid: !!this.referrerData.wbraid,
-        });
-      }
-    } catch (error) {
-      errorLog('[PlayInstallReferrer] Failed to initialize:', error as Error);
+    if (await this.ask(onAnswer)) void this.askAgain(run, onAnswer);
+  }
+
+  private async askAgain(run: number, onAnswer?: () => void): Promise<void> {
+    for (const delay of PLAY_REFERRER_RETRY_DELAYS_MS) {
+      await new Promise<void>((resolve) => { setTimeout(resolve, delay); });
+      if (run !== this.run || this.referrerData || this.retired) return;
+      if (!(await this.ask(onAnswer))) return;
     }
   }
 
+  /** One try. True when it is worth another. */
+  private async ask(onAnswer?: () => void): Promise<boolean> {
+    const { referrer, retry } = await this.fetchOnce();
+    if (!referrer) return retry;
+    if (this.referrerData) return false; // the first answer stays
+
+    this.referrerData = { ...referrer, storedAt: Date.now() };
+    // An empty referrer says nothing worth keeping: asked again on the next launch.
+    if (referrer.referrerUrl && !this.retired) await Storage.setItem(STORAGE_KEYS.PLAY_REFERRER, this.referrerData);
+    debugLog('[PlayInstallReferrer] Install referrer fetched:', {
+      utmSource: referrer.utmSource,
+      utmMedium: referrer.utmMedium,
+      hasGclid: !!referrer.gclid,
+      hasGbraid: !!referrer.gbraid,
+      hasWbraid: !!referrer.wbraid,
+    });
+    onAnswer?.();
+    return false;
+  }
+
   /**
-   * Fetch install referrer from Play Store
+   * Fetch install referrer from Play Store. Null when there is no answer.
    */
   async fetchInstallReferrer(): Promise<PlayInstallReferrer | null> {
     if (!this.isAvailable()) {
       return null;
     }
+    return (await this.fetchOnce()).referrer;
+  }
 
+  private async fetchOnce(): Promise<{ referrer: PlayInstallReferrer | null; retry: boolean }> {
     try {
       const referrer = await DatalyrPlayInstallReferrer!.getInstallReferrer();
 
-      if (!referrer) {
-        return null;
+      // Without a URL the native code failed half-way.
+      if (typeof referrer?.referrerUrl !== 'string') {
+        return { referrer: null, retry: true };
       }
 
       // Parse UTM parameters from referrer URL
       const parsed = this.parseReferrerUrl(referrer.referrerUrl);
 
-      return {
-        ...referrer,
-        ...parsed,
-      };
+      return { referrer: { ...referrer, ...parsed }, retry: false };
     } catch (error) {
       errorLog('[PlayInstallReferrer] Error fetching referrer:', error as Error);
-      return null;
+      return { referrer: null, retry: !NO_RETRY_CODES.includes((error as { code?: string } | null)?.code ?? '') };
     }
   }
 
@@ -196,17 +232,47 @@ class PlayInstallReferrerIntegration {
     return params;
   }
 
-  /**
-   * Get cached install referrer data
-   */
-  getReferrerData(): PlayInstallReferrer | null {
-    return this.referrerData;
+  /** Whether Google Play has answered, in this launch or an earlier one */
+  hasAnswered(): boolean {
+    return this.referrerData !== null;
   }
 
   /**
-   * Get attribution data in standard format
+   * A signed-in user logged out: the answer was about them. From now on only an app_install
+   * that is still to be sent uses it, and Google Play is not asked for the next user.
+   */
+  async retire(): Promise<void> {
+    if (!this.isAvailable()) return;
+    this.retired = true;
+    await Promise.all([
+      Storage.setItem(STORAGE_KEYS.PLAY_REFERRER_RETIRED, true),
+      Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER),
+    ]);
+  }
+
+  private isCurrent(): boolean {
+    if (!this.referrerData || this.retired) return false;
+    const since = attributionManager.installTimeMsValue() ?? this.referrerData.storedAt;
+    return typeof since !== 'number' || Date.now() - since < PLAY_REFERRER_MAX_AGE_MS;
+  }
+
+  /**
+   * Get cached install referrer data. Null 90 days after the install, and once a signed-in user
+   * has logged out.
+   */
+  getReferrerData(): PlayInstallReferrer | null {
+    return this.isCurrent() ? this.referrerData : null;
+  }
+
+  /**
+   * Get attribution data in standard format; empty when getReferrerData() is null
    */
   getAttributionData(): Record<string, any> {
+    return this.isCurrent() ? this.getInstallAttributionData() : {};
+  }
+
+  /** The same for the install events, which carry the answer whatever its age. */
+  getInstallAttributionData(): Record<string, any> {
     if (!this.referrerData) return {};
 
     const data: Record<string, any> = {

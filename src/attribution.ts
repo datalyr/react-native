@@ -172,6 +172,44 @@ export function primaryClickIdType(attribution: Record<string, any>): string | u
   return CLICK_ID_PRIMARY_ORDER.find((k) => !!attribution[k]);
 }
 
+/** Every key that holds an ad's click id. `clickId` is how a DATALYR link's Play referrer names it. */
+const CLICK_ID_KEYS = [
+  ...CLICK_ID_PRIMARY_ORDER,
+  'fb_click_id', 'tt_click_id', 'tiktok_click_id', 'li_click_id', 'irclickid', 'irclid', 'click_id', 'clickId',
+];
+
+/** DATALYR's own campaign tags, and the ids of the ad itself. */
+const CAMPAIGN_ID_KEYS = ['lyr', 'datalyr', 'dl_tag', 'dl_campaign', 'campaign_id', 'adset_id', 'ad_id', 'creative_id'];
+
+/** Whether stored attribution names an ad or campaign: a click id, a UTM, a DATALYR tag or an ad's id. */
+export function hasStoredAd(attribution: Record<string, any>): boolean {
+  return [...CLICK_ID_KEYS, ...CAMPAIGN_ID_KEYS].some((key) => !!attribution[key]) ||
+    Object.keys(attribution).some((key) => key.startsWith('utm_') && !!attribution[key]);
+}
+
+/** Whether a Play referrer names an ad or campaign: a click id, or UTMs other than Play's own for an organic install. */
+export function playReferrerHasAd(referrer: Record<string, any>): boolean {
+  if (CLICK_ID_KEYS.some((key) => !!referrer[key])) return true;
+  return String(referrer.utm_medium ?? '').toLowerCase() !== 'organic' &&
+    Object.keys(referrer).some((key) => key.startsWith('utm_') && !!referrer[key] && referrer[key] !== '(not set)');
+}
+
+/** `attribution` without what describes an ad, for an event that carries another ad's set. */
+export function withoutAd<T extends Record<string, any>>(attribution: T): T {
+  const out: Record<string, any> = { ...attribution };
+  for (const key of Object.keys(out)) {
+    if (AD_KEYS.has(key)) delete out[key];
+  }
+  return out as T;
+}
+
+const AD_KEYS: ReadonlySet<string> = new Set([
+  // alart is a user's id, not an ad's.
+  ...ATTRIBUTION_PARAMS.filter((key) => key !== 'alart'),
+  'campaign_source', 'campaign_medium', 'campaign_name', 'campaign_term', 'campaign_content',
+  'fbc', '_fbc', 'deep_link_url', 'attribution_timestamp',
+]);
+
 export interface AttributionData {
   // Install Attribution
   install_time?: string;
@@ -1113,6 +1151,10 @@ export class AttributionManager {
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, null);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, null);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, null);
+    // Google Play's answer is about that install too (a restored backup brings the old one).
+    await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER);
+    await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER_FOLLOW_UP_OWED);
+    await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER_RETIRED);
     debugLog('Attribution data cleared');
   }
 
