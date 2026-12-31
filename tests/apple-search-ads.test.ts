@@ -251,4 +251,52 @@ describe('$asa_attribution after app_install', () => {
     await jest.advanceTimersByTimeAsync(60_000);
     expect(named('$asa_attribution')).toHaveLength(0);
   });
+
+  describe('reset() before Apple answered', () => {
+    const lateAd = () => jest.fn().mockResolvedValueOnce(notFound).mockResolvedValue(ASA);
+    const owed = (disk: Map<string, string>) => disk.has('@datalyr/asa_follow_up_owed');
+
+    it('a signed-in user left: not sent for the next one', async () => {
+      const { sdk, named } = launchApp(new Map(), lateAd());
+      await jest.advanceTimersByTimeAsync(1000);
+      await sdk.identify('user_a');
+      expect(owed(sdk.disk)).toBe(true);
+      void sdk.reset();
+      void sdk.identify('user_b');
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(named('$asa_attribution')).toHaveLength(0);
+      expect(owed(sdk.disk)).toBe(false);
+    });
+
+    it('a signed-in user left: not sent on the next launch either', async () => {
+      const first = launchApp(new Map(), jest.fn().mockResolvedValue(notFound));
+      await jest.advanceTimersByTimeAsync(1000);
+      await first.sdk.identify('user_a');
+      await first.sdk.reset();
+      const second = launchApp(first.sdk.disk, jest.fn().mockResolvedValue(ASA));
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(second.named('$asa_attribution')).toHaveLength(0);
+    });
+
+    it('a user stored by the last launch leaves before start-up has loaded them: not sent', async () => {
+      const first = launchApp(new Map(), jest.fn().mockResolvedValue(notFound));
+      await jest.advanceTimersByTimeAsync(1000);
+      await first.sdk.identify('user_a');
+      await jest.advanceTimersByTimeAsync(1000);
+      const second = launchApp(first.sdk.disk, jest.fn().mockResolvedValue(ASA));
+      void second.sdk.reset();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(second.named('$asa_attribution')).toHaveLength(0);
+      expect(owed(second.sdk.disk)).toBe(false);
+    });
+
+    it('nobody was signed in: still sent, once', async () => {
+      const { sdk, named } = launchApp(new Map(), lateAd());
+      void sdk.reset();
+      await jest.advanceTimersByTimeAsync(1000);
+      await sdk.reset();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(named('$asa_attribution')).toHaveLength(1);
+    });
+  });
 });

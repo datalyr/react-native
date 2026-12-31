@@ -34,7 +34,6 @@ import {
 import { SDK_VERSION } from './version';
 import {
   ASK_AGAIN_MAX_INSTALL_AGE_MINUTES,
-  ASK_AGAIN_MAX_REQUESTS,
   ASK_AGAIN_SPACING_MS,
   sendDeferredLookup,
   httpFailure,
@@ -208,6 +207,9 @@ export class DatalyrSDKCore {
   private deferredLookupAsker: (Omit<EventMoment, 'timestamp'> & { left: boolean }) | null = null;
   // app_install went out before Apple Search Ads answered (STORAGE_KEYS.ASA_FOLLOW_UP_OWED).
   private asaFollowUpOwed = false;
+  // A signed-in user left: what is still owed was about them, and is not sent for the next one.
+  private followUpsDropped = false;
+  private followUpsChecked: Promise<unknown> = Promise.resolve();
   /** The background timeout retry, when one was started (tests await it). */
   protected timeoutRetryTask: Promise<void> | null = null;
   /** The background send of a miss event that waits for the IP echo (tests await it). */
@@ -519,7 +521,7 @@ export class DatalyrSDKCore {
           ...installData,
           ...(attributionManager.getInstallClassification() ?? {}),
         });
-        if (withoutAsa) await this.u.Storage.setItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED, true);
+        if (withoutAsa && !this.followUpsDropped) await this.u.Storage.setItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED, true);
         // commit the first-launch marker only AFTER app_install is durably enqueued —
         // a crash before this re-fires app_install next launch instead of losing it.
         await attributionManager.markInstallTracked();
@@ -1293,7 +1295,12 @@ export class DatalyrSDKCore {
       const merged = moment ? undefined : attributionManager.mergeWebAttribution(webAttribution);
 
       // Track match event for analytics
+      // The same id every time this lookup matches, so the server keeps one: when the app is
+      // closed before the answer is marked below, or the event was sent but could not be stored,
+      // a later launch asks and matches again.
+      const matchId = (event: string) => (anonymousId ? { event_id: `${event}_${anonymousId}` } : {});
       const stored = this.trackAt('$web_attribution_matched', {
+        ...matchId('web_match'),
         web_visitor_id: webAttribution.visitor_id,
         web_user_id: webAttribution.user_id,
         fbclid: webAttribution.fbclid,
@@ -1334,6 +1341,7 @@ export class DatalyrSDKCore {
       // Paired with the miss branches above: together these make
       // matched / (matched + missed) computable per workspace and per day.
       await report(true, 'matched', {
+        ...matchId('match_outcome'),
         match_candidates: webAttribution.match_candidates,
         match_score: webAttribution.match_score,
         match_confidence: webAttribution.match_confidence,
@@ -1396,7 +1404,7 @@ export class DatalyrSDKCore {
     if (this.deferredLookupInFlight) return this.deferredLookupInFlight;
     const run = (async () => {
       try {
-        if (isAskedAgain && await attributionManager.deferredLookupRequests() >= ASK_AGAIN_MAX_REQUESTS) return;
+        if (isAskedAgain && !(await attributionManager.mayAskDeferredLookupAgain())) return;
         if (await attributionManager.shouldAttemptDeferredLookup()) {
           await this.fetchDeferredWebAttribution(false, isAskedAgain);
         }
@@ -1414,7 +1422,8 @@ export class DatalyrSDKCore {
    * The network returned or the app came forward: ask the lookup again if the last one of this
    * launch got no usable answer (offline, a timeout, a 5xx, an unreadable body). Not after an
    * answer: a fresh `no_candidates` waits for the next launch, `att_not_authorized` for a grant.
-   * Within an hour of the install, 30 s apart, on top of the usual eligibility.
+   * Within an hour of the install, 30 s apart, and only while an attempt stays free for a later
+   * launch.
    */
   private async askDeferredLookupAgain(networkReturned: boolean): Promise<void> {
     if (Platform.OS !== 'ios') return;
@@ -1444,7 +1453,8 @@ export class DatalyrSDKCore {
   private async loadAsaFollowUp(stopped: () => boolean): Promise<void> {
     if (!appleSearchAdsIntegration.isAvailable()) return;
     const owed = await this.u.Storage.getItem<boolean>(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
-    if (stopped()) return;
+    await this.followUpsChecked;
+    if (stopped() || this.followUpsDropped) return;
     this.asaFollowUpOwed = owed === true;
     await this.sendOwedAsaFollowUp();
   }
@@ -1457,7 +1467,28 @@ export class DatalyrSDKCore {
     if (!this.asaFollowUpOwed || !this.state.initialized || !appleSearchAdsIntegration.hasFetched()) return;
     this.asaFollowUpOwed = false;
     if (appleSearchAdsIntegration.hasAttribution() &&
-      !(await this.trackAt('$asa_attribution', { ...(attributionManager.getInstallClassification() ?? {}) }))) return;
+      !(await this.trackAt('$asa_attribution', {
+        // Fixed, so that one sent but not stored counts once when a later launch repeats it.
+        event_id: `asa_attribution_${this.state.anonymousId}`,
+        ...(attributionManager.getInstallClassification() ?? {}),
+      }))) return;
+    await this.u.Storage.removeItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
+  }
+
+  /** reset(): an install answer still owed belongs to the signed-in user who leaves, if any. */
+  private async dropFollowUpsOf(leaving: Identity): Promise<void> {
+    let signedIn = !!leaving.userId && !leaving.provisional;
+    if (!leaving.userId) {
+      // Early in a launch the stored user may not be loaded yet.
+      const [userId, provisional] = await Promise.all([
+        this.u.Storage.getItem<string>(this.u.STORAGE_KEYS.USER_ID),
+        this.u.Storage.getItem<string>(this.u.STORAGE_KEYS.USER_ID_PROVISIONAL),
+      ]);
+      signedIn = !!userId && !isProvisionalFlagFor(provisional, userId);
+    }
+    if (!signedIn) return;
+    this.followUpsDropped = true;
+    this.asaFollowUpOwed = false;
     await this.u.Storage.removeItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
   }
 
@@ -1639,6 +1670,7 @@ export class DatalyrSDKCore {
       // An install lookup still in the air was asked by the user who leaves.
       if (this.deferredLookupAsker && leaving.userId && !leaving.provisional) this.deferredLookupAsker.left = true;
       const lookupClosed = attributionManager.closeDeferredLookupIfSent();
+      const followUpsChecked = this.followUpsChecked = this.dropFollowUpsOf(leaving);
 
       // Events that wait for the end of a slow start stay the leaving user's. Before the ids
       // are loaded they cannot be told apart, so they are dropped.
@@ -1674,6 +1706,7 @@ export class DatalyrSDKCore {
         await this.u.Storage.removeItem(WEB_ATTRIBUTION_CHECKED_KEY);
         await cleared;
         await lookupClosed;
+        await followUpsChecked;
         // initialize() stores the ids when it has not loaded any yet, and may just have
         // loaded the attribution again.
         if (early) await this.clearAttribution();

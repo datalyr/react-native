@@ -4,6 +4,7 @@ import { Storage, STORAGE_KEYS, debugLog, errorLog, generateUUID, parseQueryStri
 import { classifyInstall, restoredOntoNewInstall, type InstallClassification } from './install-classifier';
 import { InstallSignalsBridge } from './native/DatalyrNativeBridge';
 import { journeyManager } from './journey';
+import { ASK_AGAIN_MAX_REQUESTS } from './deferred-lookup-request';
 import { NATIVE_CALL_LIMIT_MS, withTimeLimit } from './time-limit';
 
 /** The first-launch install classification, decided once (1.8.0). */
@@ -389,7 +390,7 @@ export class AttributionManager {
       // this device installed long ago, so no web visit from the last days is its own.
       this.isFirstLaunch = false;
       this.existingUserFirstLaunch = true;
-      await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, true);
+      await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, true);
       return;
     }
 
@@ -816,12 +817,39 @@ export class AttributionManager {
   private static readonly DEFERRED_LOOKUP_WINDOW_MS = 7 * 24 * 3600 * 1000;
   private static readonly MAX_DEFERRED_LOOKUP_ATTEMPTS = 3;
 
+  // The lookup's attempts, requests, sent and resolved values, in memory too: when the phone's
+  // storage is full the limits and the reset rule must still hold.
+  private lookupState = new Map<string, { value: unknown; saved: boolean }>();
+
+  private async lookupValue<T>(key: string): Promise<T | null> {
+    const known = this.lookupState.get(key);
+    if (known && !known.saved) return known.value as T | null;
+    try {
+      const stored = await AsyncStorage.getItem(key);
+      return stored === null || stored === undefined ? null : JSON.parse(stored);
+    } catch {
+      return (known?.value ?? null) as T | null;
+    }
+  }
+
+  private async setLookupValue(key: string, value: number | boolean | null): Promise<void> {
+    const entry = { value, saved: false };
+    this.lookupState.set(key, entry);
+    try {
+      if (value === null) await AsyncStorage.removeItem(key);
+      else await AsyncStorage.setItem(key, JSON.stringify(value));
+      entry.saved = true;
+    } catch (error) {
+      errorLog(`Failed to store ${key}; keeping it in memory:`, error as Error);
+    }
+  }
+
   /**
    * Whether the deferred web→app IP lookup should be attempted on this launch.
    */
   async shouldAttemptDeferredLookup(): Promise<boolean> {
     await this.closingDeferredLookup;
-    const resolved = await Storage.getItem<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED);
+    const resolved = await this.lookupValue<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED);
     if (resolved === true) {
       return false;
     }
@@ -837,7 +865,7 @@ export class AttributionManager {
       return false;
     }
 
-    const attempts = (await Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
+    const attempts = (await this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
     if (attempts >= AttributionManager.MAX_DEFERRED_LOOKUP_ATTEMPTS) {
       debugLog(`Deferred lookup not attempted: attempt limit reached (${attempts})`);
       return false;
@@ -870,19 +898,29 @@ export class AttributionManager {
    * never returns still consumes budget.
    */
   async recordDeferredLookupAttempt(): Promise<void> {
-    const attempts = (await Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, attempts + 1);
+    const attempts = (await this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, attempts + 1);
   }
 
   /** A request is about to go out and may reach the server. Every one, the timeout retry too. */
   async recordDeferredLookupSent(): Promise<void> {
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, true);
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, (await this.deferredLookupRequests()) + 1);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, true);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, (await this.deferredLookupRequests()) + 1);
   }
 
   /** Requests issued on this install, the timeout retries included. */
   async deferredLookupRequests(): Promise<number> {
-    return (await Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS)) || 0;
+    return (await this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS)) || 0;
+  }
+
+  /**
+   * Whether the lookup may be asked again in the same launch: one attempt always stays free for
+   * a later launch, which may have a better network.
+   */
+  async mayAskDeferredLookupAgain(): Promise<boolean> {
+    const attempts = (await this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
+    return attempts < AttributionManager.MAX_DEFERRED_LOOKUP_ATTEMPTS - 1 &&
+      (await this.deferredLookupRequests()) < ASK_AGAIN_MAX_REQUESTS;
   }
 
   private closingDeferredLookup: Promise<void> = Promise.resolve();
@@ -894,8 +932,8 @@ export class AttributionManager {
    */
   closeDeferredLookupIfSent(): Promise<void> {
     const state = Promise.all([
-      Storage.getItem<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_SENT),
-      Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS),
+      this.lookupValue<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_SENT),
+      this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS),
     ]);
     this.closingDeferredLookup = this.closingDeferredLookup.then(async () => {
       const [sent, attempts] = await state;
@@ -911,8 +949,8 @@ export class AttributionManager {
    */
   async reopenDeclinedDeferredLookup(): Promise<void> {
     await this.closingDeferredLookup;
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, false);
-    await Storage.removeItem(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, false);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, null);
   }
 
   /**
@@ -921,8 +959,8 @@ export class AttributionManager {
    * the match, so it must not use up the budget the lookup needs once ATT is granted.
    */
   async refundDeferredLookupAttempt(): Promise<void> {
-    const attempts = (await Storage.getItem<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, Math.max(0, attempts - 1));
+    const attempts = (await this.lookupValue<number>(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS)) || 0;
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, Math.max(0, attempts - 1));
   }
 
   /**
@@ -931,7 +969,7 @@ export class AttributionManager {
    */
   async isDeferredLookupOpen(): Promise<boolean> {
     await this.closingDeferredLookup;
-    return (await Storage.getItem<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED)) !== true;
+    return (await this.lookupValue<boolean>(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED)) !== true;
   }
 
   /**
@@ -939,7 +977,7 @@ export class AttributionManager {
    * "no web touch for this IP" must not re-ask on every launch.
    */
   async markDeferredLookupResolved(): Promise<void> {
-    await Storage.setItem(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, true);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, true);
     debugLog('Deferred lookup resolved; no further attempts this install');
   }
 
@@ -1059,10 +1097,10 @@ export class AttributionManager {
     await Storage.removeItem('@datalyr/first_launch_time');
     // The deferred-lookup state is scoped to the install this marker describes; leaving it
     // behind a wiped marker would make the "fresh install" this simulates ineligible.
-    await Storage.removeItem(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED);
-    await Storage.removeItem(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS);
-    await Storage.removeItem(STORAGE_KEYS.DEFERRED_LOOKUP_SENT);
-    await Storage.removeItem(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED, null);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, null);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, null);
+    await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, null);
     debugLog('Attribution data cleared');
   }
 

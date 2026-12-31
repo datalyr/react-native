@@ -67,6 +67,7 @@ const kill = () => {
   jest.clearAllTimers();
   networkStatusManager.destroy();
   Object.assign(attributionManager as any, { initialized: false, isFirstLaunch: false, installTimeMs: null });
+  (attributionManager as any).lookupState?.clear();
 };
 
 let createSDK: () => any = () => new DatalyrSDK();
@@ -187,13 +188,42 @@ describe('asking again', () => {
     expect(lookups).toHaveLength(1);
   });
 
-  it('three counted attempts, however often the app comes forward', async () => {
+  it('one attempt stays free for a later launch, however often the app comes forward', async () => {
     respond = async () => answer({}, 503);
     await launch();
     for (let i = 0; i < 8; i++) { await wait(MINUTE); foreground(); }
+    network(false);
+    network(true);
     await wait(MINUTE);
+    expect(lookups).toHaveLength(2);
+    expect(stored('DEFERRED_LOOKUP_ATTEMPTS')).toBe(2);
+
+    kill();
+    respond = async () => answer(MATCH);
+    await launch();
     expect(lookups).toHaveLength(3);
-    expect(stored('DEFERRED_LOOKUP_ATTEMPTS')).toBe(3);
+    expect(matches()).toHaveLength(1);
+  });
+
+  it('a launch that uses the last attempt does not ask again', async () => {
+    respond = fails;
+    for (let i = 0; i < 3; i++) {
+      await launch();
+      await wait(MINUTE);
+      foreground();
+      await wait(1000);
+      kill();
+    }
+    expect(lookups).toHaveLength(3);
+  });
+
+  it('storage full: the limits still hold', async () => {
+    respond = fails;
+    (AsyncStorage as any).setItem = async () => { throw new Error('full'); };
+    await launch();
+    for (let i = 0; i < 50; i++) { await wait(MINUTE); foreground(); }
+    await wait(1000);
+    expect(lookups).toHaveLength(2);
   });
 
   it('not once six requests went out', async () => {
@@ -282,6 +312,39 @@ describe('asking again', () => {
 });
 
 describe('keeping the answer', () => {
+  const eventIds = (name: string) => events(name).filter((e) => e.properties.matched !== false).map((e) => e.eventId);
+
+  it('sent but not stored, then matched again on the next launch: the same event ids', async () => {
+    const setItem = real.setItem;
+    (AsyncStorage as any).setItem = (key: string, value: string) =>
+      (value.includes('$web_attribution_matched') || value.includes('"reason":"matched"')
+        ? Promise.reject(new Error('full')) : setItem(key, value));
+    await launch();
+    expect(matches()).toHaveLength(1);
+    Object.assign(AsyncStorage, real);
+    kill();
+    await launch();
+    for (const name of ['$web_attribution_matched', '$attribution_match']) {
+      const ids = eventIds(name);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBe(ids[1]);
+      expect(ids[0]).toContain(lookups[0].anonymous_id);
+    }
+    expect(eventIds('$web_attribution_matched')[0]).not.toBe(eventIds('$attribution_match')[0]);
+  });
+
+  it('closed between storing the event and marking the answer: the same event id', async () => {
+    const setItem = real.setItem;
+    (AsyncStorage as any).setItem = (key: string, value: string) =>
+      (key === STORAGE_KEYS.DEFERRED_LOOKUP_RESOLVED ? new Promise(() => {}) : setItem(key, value));
+    await launch();
+    Object.assign(AsyncStorage, real);
+    kill();
+    await launch();
+    expect(lookups).toHaveLength(2);
+    expect(new Set(eventIds('$web_attribution_matched')).size).toBe(1);
+  });
+
   it('the match event cannot be stored: the lookup stays open', async () => {
     const setItem = real.setItem;
     (AsyncStorage as any).setItem = (key: string, value: string) =>
@@ -368,6 +431,23 @@ describe('reset()', () => {
     await tryEverything();
     expect(lookups).toHaveLength(1);
     expectForgotten(ids);
+  });
+
+  it('storage full: after a failed request, not asked for the next user', async () => {
+    const setItem = real.setItem;
+    (AsyncStorage as any).setItem = (key: string, value: string) =>
+      (key.startsWith('@datalyr/deferred_lookup') ? Promise.reject(new Error('full')) : setItem(key, value));
+    respond = fails;
+    const sdk = await launch();
+    await sdk.identify('user_a');
+    await sdk.reset();
+    await sdk.identify('user_b');
+    respond = async () => answer(MATCH);
+    await wait(MINUTE);
+    foreground();
+    await wait(MINUTE);
+    expect(lookups).toHaveLength(1);
+    expect(matches()).toHaveLength(0);
   });
 
   it('a request of the launch before may have reached the server: not asked again', async () => {
