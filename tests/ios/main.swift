@@ -106,6 +106,7 @@ final class Server {
       connection.start(queue: queue)
       connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
         self.received.append(data ?? Data())
+        self.receiveMore(connection)
         for piece in pieces { connection.send(content: Data(piece.utf8), completion: .idempotent) }
         if closes { connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent) }
       }
@@ -113,12 +114,20 @@ final class Server {
     listener.start(queue: queue)
     ready.wait()
   }
+  private func receiveMore(_ connection: NWConnection) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, isComplete, error in
+      self.received.append(data ?? Data())
+      if !isComplete, error == nil { self.receiveMore(connection) }
+    }
+  }
   var port: NWEndpoint.Port { listener.port! }
+  var bytes: [UInt8] { queue.sync { [UInt8](received) } }
   var text: String { queue.sync { String(decoding: received, as: UTF8.self) } }
   var count: Int { queue.sync { connections } }
 }
 
 let ticket = "t1.dGlja2V0.c2ln"
+let userAgent = "DatalyrSDK-ReactNative/1.2.3"
 let anonymousId = "anon_2b6f0c1e-1111-4222-8333-444455556666"
 
 /// The answers of one request, all that came within `watch` seconds, and how long the first took.
@@ -134,7 +143,7 @@ func ask(host: String = "127.0.0.1", port: NWEndpoint.Port, timeLimit: TimeInter
     }
   }
   request.start(host: host, port: port, parameters: DatalyrIPv4Note.onlyIPv4(.tcp)!,
-                headers: DatalyrIPv4Note.headers(ticket: ticket, anonymousId: anonymousId)!)
+                headers: DatalyrIPv4Note.headers(ticket: ticket, anonymousId: anonymousId, userAgent: userAgent)!)
   if first.wait(timeout: .now() + 10) == .timedOut { print("FAILED: no answer at all"); exit(1) }
   withExtendedLifetime(request) { Thread.sleep(forTimeInterval: watch) }
   return (queue.sync { answers }, seconds)
@@ -144,7 +153,7 @@ let lengthServer = Server(pieces: [String(withLength.prefix(40)), String(withLen
 expect(ask(port: lengthServer.port).answers, [json], "a good answer, in two pieces, on a connection that stays open")
 expect(lengthServer.text,
        "GET /attribution/ip-echo HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
-         + "X-Datalyr-Ticket: \(ticket)\r\nX-Datalyr-Anonymous-Id: \(anonymousId)\r\nAccept-Encoding: identity\r\n\r\n",
+         + "X-Datalyr-Ticket: \(ticket)\r\nX-Datalyr-Anonymous-Id: \(anonymousId)\r\nAccept-Encoding: identity\r\nUser-Agent: \(userAgent)\r\n\r\n",
        "what is sent: these headers and no others")
 expect(ask(port: Server(pieces: [withLength]).port, timeLimit: 0.4, watch: 0.6).answers, [json], "a good answer, and later the time limit: one answer")
 expect(ask(port: Server(pieces: [inChunks], closes: true).port).answers, [json], "a chunked answer, then the end")
@@ -173,12 +182,55 @@ let onlyIPv6 = Server(address: "::1", pieces: [withLength])
 expect(ask(host: "localhost", port: onlyIPv6.port).answers, [nil], "a server that is there over IPv6 only is not reached")
 expect(onlyIPv6.count, 0, "never over IPv6")
 
+/// What the first TLS message offers. It is sent in the clear, so the server needs no certificate.
+func offered(in hello: [UInt8]) -> (versions: [Int], protocols: [String])? {
+  var position = 0
+  func number(_ size: Int) -> Int? {
+    guard position + size <= hello.count else { return nil }
+    defer { position += size }
+    return hello[position..<(position + size)].reduce(0) { $0 << 8 | Int($1) }
+  }
+  func skip(_ size: Int?) -> Bool { position += size ?? hello.count; return position <= hello.count }
+  // Record and handshake headers, version and random; then session id, ciphers, compression.
+  guard hello.first == 22, skip(5 + 4 + 2 + 32), skip(number(1)), skip(number(2)), skip(number(1)), let size = number(2) else { return nil }
+  let end = position + size
+  guard end <= hello.count else { return nil }
+  var versions: [Int] = []
+  var protocols: [String] = []
+  while position < end {
+    guard let type = number(2), let length = number(2) else { return nil }
+    let next = position + length
+    guard next <= end else { return nil }
+    if type == 43 {
+      _ = number(1)
+      while position < next, let version = number(2) { versions.append(version) }
+    } else if type == 16 {
+      _ = number(2)
+      while position < next, let count = number(1), position + count <= next {
+        protocols.append(String(decoding: hello[position..<(position + count)], as: UTF8.self))
+        position += count
+      }
+    }
+    position = next
+  }
+  return (versions, protocols)
+}
+let tlsServer = Server(pieces: [])
+let tlsRequest = DatalyrIPv4NoteRequest(timeLimit: 0.5) { _ in }
+tlsRequest.start(host: "localhost", port: tlsServer.port, parameters: DatalyrIPv4Note.parameters()!, headers: [])
+Thread.sleep(forTimeInterval: 0.7)
+let offer = offered(in: tlsServer.bytes)
+// Values such as 0x5a5a stand for nothing: they are there so that servers keep ignoring unknown ones.
+expect(offer?.versions.filter { $0 & 0x0f0f != 0x0a0a }.sorted(), [0x0303, 0x0304], "TLS 1.2 and 1.3 are offered, nothing older")
+expect(offer?.protocols, ["http/1.1"], "HTTP/1.1 is the only protocol offered")
+
 let ip = DatalyrIPv4Note.parameters()?.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options
 expect(ip.map { "\($0.version)" }, "\(NWProtocolIP.Options.Version.v4)", "the real request is IPv4 only")
 expect(DatalyrIPv4Note.timeLimit, 3, "the time limit")
 for bad in ["", "a b", "a\r\nX: y", "é"] {
-  expect(DatalyrIPv4Note.headers(ticket: bad, anonymousId: anonymousId) == nil, true, "a ticket that is no header value")
-  expect(DatalyrIPv4Note.headers(ticket: ticket, anonymousId: bad) == nil, true, "an id that is no header value")
+  expect(DatalyrIPv4Note.headers(ticket: bad, anonymousId: anonymousId, userAgent: userAgent) == nil, true, "a ticket that is no header value")
+  expect(DatalyrIPv4Note.headers(ticket: ticket, anonymousId: bad, userAgent: userAgent) == nil, true, "an id that is no header value")
+  expect(DatalyrIPv4Note.headers(ticket: ticket, anonymousId: anonymousId, userAgent: bad) == nil, true, "a name that is no header value")
 }
 
 let plain = DatalyrPlainNoteRequest.configuration()
@@ -193,7 +245,7 @@ func askPlainly(_ server: Server) -> [String?] {
     queue.sync { answers.append(body) }
     first.signal()
   }.start(url: URL(string: "http://127.0.0.1:\(server.port)\(DatalyrIPv4Note.path)")!,
-          headers: DatalyrIPv4Note.headers(ticket: ticket, anonymousId: anonymousId)!)
+          headers: DatalyrIPv4Note.headers(ticket: ticket, anonymousId: anonymousId, userAgent: userAgent)!)
   if first.wait(timeout: .now() + 10) == .timedOut { print("FAILED: no answer at all"); exit(1) }
   Thread.sleep(forTimeInterval: 0.2)
   return queue.sync { answers }
@@ -202,6 +254,8 @@ let plainServer = Server(pieces: [withLength])
 expect(askPlainly(plainServer), [json], "the ordinary request: a good answer")
 expect(plainServer.text.contains("\r\nX-Datalyr-Ticket: \(ticket)\r\n"), true, "the ordinary request: the ticket")
 expect(plainServer.text.contains("\r\nX-Datalyr-Anonymous-Id: \(anonymousId)\r\n"), true, "the ordinary request: the id")
+expect(plainServer.text.components(separatedBy: "\r\n").filter { $0.lowercased().hasPrefix("user-agent:") }, ["User-Agent: \(userAgent)"],
+       "the ordinary request: the SDK's name and version instead of the system's text, which describes the phone")
 let target = Server(pieces: [withLength])
 expect(askPlainly(Server(pieces: ["HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:\(target.port)/\r\nContent-Length: 0\r\n\r\n"])), [nil], "the ordinary request: a redirect gives nothing")
 expect(target.count, 0, "the ordinary request: a redirect is not followed")

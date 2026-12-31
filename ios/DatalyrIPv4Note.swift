@@ -10,8 +10,9 @@ enum DatalyrIPv4Note {
 
   /// The body of a 200 answer, or nil. `completion` is called once. `host`: nil for the default
   /// one, which is asked over IPv4 only; any other gets an ordinary HTTPS request.
-  static func request(ticket: String, anonymousId: String, host: String?, completion: @escaping (String?) -> Void) {
-    guard let headers = headers(ticket: ticket, anonymousId: anonymousId) else { return completion(nil) }
+  /// `userAgent`: the SDK's name and version, nothing about the phone.
+  static func request(ticket: String, anonymousId: String, host: String?, userAgent: String, completion: @escaping (String?) -> Void) {
+    guard let headers = headers(ticket: ticket, anonymousId: anonymousId, userAgent: userAgent) else { return completion(nil) }
     if let host = host {
       guard let url = URL(string: "https://\(host)\(path)") else { return completion(nil) }
       DatalyrPlainNoteRequest(completion: completion).start(url: url, headers: headers)
@@ -22,14 +23,15 @@ enum DatalyrIPv4Note {
     }
   }
 
-  static func headers(ticket: String, anonymousId: String) -> [(name: String, value: String)]? {
+  static func headers(ticket: String, anonymousId: String, userAgent: String) -> [(name: String, value: String)]? {
     // Nothing that could start another header line.
     let isPlain = { (text: String) in !text.isEmpty && text.utf8.allSatisfy { $0 > 32 && $0 < 127 } }
-    guard isPlain(ticket), isPlain(anonymousId) else { return nil }
+    guard isPlain(ticket), isPlain(anonymousId), isPlain(userAgent) else { return nil }
     return [
       ("X-Datalyr-Ticket", ticket),
       ("X-Datalyr-Anonymous-Id", anonymousId),
       ("Accept-Encoding", "identity"),
+      ("User-Agent", userAgent),
     ]
   }
 

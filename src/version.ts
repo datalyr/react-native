@@ -35,3 +35,6 @@ export const SDK_LIBRARY_NAME = '@datalyr/react-native';
 
 /** `User-Agent` header value, e.g. `@datalyr/react-native/1.7.16`. */
 export const SDK_USER_AGENT = `${SDK_LIBRARY_NAME}/${SDK_VERSION}`;
+
+/** `User-Agent` of the IPv4 request (ip-note.ts), which native code sends. */
+export const NATIVE_USER_AGENT = `DatalyrSDK-ReactNative/${SDK_VERSION}`;

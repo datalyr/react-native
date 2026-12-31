@@ -104,8 +104,8 @@ const PLAY_REFERRER_EVENTS = ['app_install', '$install_referrer'];
 interface LookupNote {
   text: string;
   anonymousId: string;
-  /** DatalyrSDKCore.resets when the lookup was sent. */
-  resets: number;
+  /** False once the ids changed or the SDK was stopped, also when it runs again. */
+  isCurrent: () => boolean;
 }
 // Longest an attribution lookup's body may take after its headers arrived.
 const LOOKUP_BODY_LIMIT_MS = 30_000;
@@ -233,6 +233,8 @@ export class DatalyrSDKCore {
   // Who asked the last lookup of this launch. `left`: a signed-in user, who has logged out
   // since. In memory only.
   private deferredLookupAsker: (Omit<EventMoment, 'timestamp'> & { left: boolean }) | null = null;
+  // The same for the lookups, also earlier ones, whose event waits for the IPv4 note.
+  private ipNoteAskers = new Set<{ left: boolean }>();
   // Install answers that app_install went out without (LATE_INSTALL_ANSWERS), by event name.
   private followUpsOwed = new Set<string>();
   // A signed-in user left: what is still owed was about them, and is not sent for the next one.
@@ -658,7 +660,7 @@ export class DatalyrSDKCore {
       const payload = await this.createEventPayload(name, eventData, moment);
       // Added last, so that no log line shows it.
       const hasNote = !!note && !!payload.eventData && !ipNoteLimit.isUsed() &&
-        this.resets === note.resets && payload.anonymousId === note.anonymousId;
+        note.isCurrent() && payload.anonymousId === note.anonymousId;
       if (hasNote) payload.eventData![IP_NOTE_FIELD] = note!.text;
       const saved = await this.eventQueue.enqueue(payload);
       if (saved && hasNote) await ipNoteLimit.markUsed();
@@ -1146,6 +1148,8 @@ export class DatalyrSDKCore {
       left: false,
     };
     const { anonymousId } = this.state;
+    const run = this.startRun;
+    const isCurrent = () => this.resets === resets && this.startRun === run;
     this.deferredLookupAsker = asker;
     this.deferredLookupSentAt = Date.now();
     const sent = await sendDeferredLookup('https://api.datalyr.com/attribution/deferred-lookup', {
@@ -1237,9 +1241,12 @@ export class DatalyrSDKCore {
     // background once the note is there or its time is over; nobody waits for that.
     const reportMiss = async (reason: string, extra?: Record<string, any>): Promise<void> => {
       const ask = ipNoteAsk(result);
-      if (!ask || this.resets !== resets || !canRequestIpNote(anonymousId)) return report(false, reason, extra);
+      if (!ask || !asker || !isCurrent() || !canRequestIpNote(anonymousId)) return report(false, reason, extra);
+      const waiting = asker;
+      this.ipNoteAskers.add(waiting);
       this.ipNoteTask = requestIpNote(ask, anonymousId)
-        .then((text) => report(false, reason, extra, text ? { text, anonymousId, resets } : undefined));
+        .then((text) => report(false, reason, extra, text ? { text, anonymousId, isCurrent } : undefined))
+        .finally(() => this.ipNoteAskers.delete(waiting));
     };
 
     // `att_not_authorized` is not an answer about the match: the workspace matches iOS
@@ -1687,7 +1694,10 @@ export class DatalyrSDKCore {
       const { sessionId } = this.state;
 
       // An install lookup still in the air was asked by the user who leaves.
-      if (this.deferredLookupAsker && leaving.userId && !leaving.provisional) this.deferredLookupAsker.left = true;
+      // So was an earlier one whose event has yet to be sent.
+      if (leaving.userId && !leaving.provisional) {
+        for (const asker of [this.deferredLookupAsker, ...this.ipNoteAskers]) if (asker) asker.left = true;
+      }
       const lookupClosed = attributionManager.closeDeferredLookupIfSent();
 
       // Events that wait for the end of a slow start stay the leaving user's. Before the ids

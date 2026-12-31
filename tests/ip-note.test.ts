@@ -33,6 +33,7 @@ import { DatalyrSDKExpo } from '../src/datalyr-sdk-expo';
 import { attributionManager } from '../src/attribution';
 import { canRequestIpNote, ipNoteAsk, ipNoteFrom, ipNoteLimit } from '../src/ip-note';
 import { networkStatusManager } from '../src/network-status';
+import { SDK_VERSION } from '../src/version';
 
 const RN = require('react-native');
 const { datalyrNative: mockNative } = require('expo-modules-core');
@@ -181,7 +182,7 @@ describe.each([['bare', () => new DatalyrSDK()], ['Expo', () => new DatalyrSDKEx
   it('one request with the ticket and the id of the lookup; the note is in the event, unchanged', async () => {
     answer(asks());
     const sdk = await launch();
-    expect(native.mock.calls).toEqual([[ticket(), lookups[0].anonymous_id, null]]);
+    expect(native.mock.calls).toEqual([[ticket(), lookups[0].anonymous_id, null, `DatalyrSDK-ReactNative/${SDK_VERSION}`]]);
     expect(misses()).toHaveLength(1);
     expect(misses()[0]).toMatchObject({ matched: false, reason: 'no_candidates', match_window_minutes: 180, ip_v4_token: NOTE });
     expect(events('$attribution_match')[0].anonymousId).toBe(lookups[0].anonymous_id);
@@ -511,6 +512,51 @@ describe('only in the event of its own lookup', () => {
     await wait(1000);
     expect(misses().map((p) => p.reason)).toContain('no_candidates');
     expect(JSON.stringify(sent)).not.toContain(NOTE);
+  });
+
+  it('destroy() and initialize() again before the note is there: it is dropped too', async () => {
+    native.mockImplementation(later(body(), 2500));
+    answer(asks(), { found: false, reason: 'no_web_traffic' });
+    const sdk = await launch();
+    sdk.destroy();
+    void sdk.initialize({ apiKey: 'dk_test', enableAutoEvents: false });
+    await wait(3000);
+    expect(misses().map((p) => p.reason).sort()).toEqual(['no_candidates', 'no_web_traffic']);
+    expect(JSON.stringify(sent)).not.toContain(NOTE);
+    expect(disk.has('@datalyr/ip_note_used')).toBe(false);
+  });
+
+  it('destroy() and initialize() again while the lookup is in the air: no request', async () => {
+    answers = [later(json(asks()), 500) as any, async () => json({ found: false, reason: 'no_web_traffic' })];
+    const { sdk } = start();
+    await wait(200);
+    expect(lookups).toHaveLength(1);
+    sdk.destroy();
+    void sdk.initialize({ apiKey: 'dk_test', enableAutoEvents: false });
+    await wait(2000);
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it('a signed-in user logs out while two lookups wait for a note: both events are theirs', async () => {
+    att = 2;
+    native.mockImplementation(later(body(), 2500));
+    answer(asks({ reason: 'att_not_authorized', install_alt_ip_ticket: ticket(1) }), asks({ reason: 'no_web_traffic', install_alt_ip_ticket: ticket(2) }));
+    const sdk = await launch();
+    await sdk.identify('user_a');
+    att = 3;
+    foreground();
+    await wait(500);
+    expect(native).toHaveBeenCalledTimes(2);
+    expect(misses()).toHaveLength(0);
+    await sdk.reset();
+    await sdk.identify('user_b');
+    await wait(3000);
+    const [first] = lookups;
+    expect(events('$attribution_match').map((e) => [e.properties.reason, e.anonymousId, e.userId]))
+      // The ids as they were at each lookup: the first one was sent before the sign-in.
+      .toEqual([['att_not_authorized', first.anonymous_id, undefined], ['no_web_traffic', first.anonymous_id, 'user_a']]);
+    expect(notes()).toEqual([undefined, undefined]);
+    expect(sdk.ipNoteAskers.size).toBe(0);
   });
 
   it('only the tracking permission changed, or the user signed in: the note is kept', async () => {

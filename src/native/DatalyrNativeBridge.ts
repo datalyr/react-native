@@ -14,6 +14,7 @@ import { requireNativeModule } from 'expo-modules-core';
 import type { InstallSignals } from '../install-classifier';
 import { sdkDebugLog } from '../debug-log';
 import { NATIVE_CALL_LIMIT_MS, withTimeLimit } from '../time-limit';
+import { NATIVE_USER_AGENT } from '../version';
 
 /**
  * Apple Search Ads attribution data returned from AdServices API (iOS only)
@@ -76,7 +77,7 @@ interface DatalyrNativeModule {
   writeInstallMarker?(): Promise<boolean>;
 
   // iOS: one small request over IPv4 (absent on older native builds). Same name on every build.
-  requestIPv4Note?(ticket: string, anonymousId: string, host: string | null): Promise<string | null>;
+  requestIPv4Note?(ticket: string, anonymousId: string, host: string | null, userAgent: string): Promise<string | null>;
 
   // SDK Availability
   getSDKAvailability(): Promise<{
@@ -282,7 +283,7 @@ export const IPv4NoteBridge = {
   async request(ticket: string, anonymousId: string, host: string | null): Promise<string | null> {
     if (!this.isAvailable()) return null;
     try {
-      return await DatalyrNative!.requestIPv4Note!(ticket, anonymousId, host);
+      return await DatalyrNative!.requestIPv4Note!(ticket, anonymousId, host, NATIVE_USER_AGENT);
     } catch {
       return null;
     }

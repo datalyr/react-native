@@ -57,8 +57,8 @@ public class DatalyrNativeModule: Module {
 
     // MARK: - IPv4 note for the install lookup
 
-    AsyncFunction("requestIPv4Note") { (ticket: String, anonymousId: String, host: String?, promise: Promise) in
-      DatalyrIPv4Note.request(ticket: ticket, anonymousId: anonymousId, host: host) { promise.resolve($0) }
+    AsyncFunction("requestIPv4Note") { (ticket: String, anonymousId: String, host: String?, userAgent: String, promise: Promise) in
+      DatalyrIPv4Note.request(ticket: ticket, anonymousId: anonymousId, host: host, userAgent: userAgent) { promise.resolve($0) }
     }
 
     // MARK: - Advertiser Info (IDFA, IDFV, ATT Status)

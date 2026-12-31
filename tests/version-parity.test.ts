@@ -9,7 +9,7 @@
 
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join, resolve } from 'path';
-import { SDK_VERSION, SDK_LIBRARY_NAME, SDK_USER_AGENT } from '../src/version';
+import { NATIVE_USER_AGENT, SDK_VERSION, SDK_LIBRARY_NAME, SDK_USER_AGENT } from '../src/version';
 
 const repoRoot = resolve(__dirname, '..');
 const srcDir = join(repoRoot, 'src');
@@ -41,6 +41,7 @@ describe('single source of truth for the SDK version', () => {
 
   test('the User-Agent is derived, not typed out again', () => {
     expect(SDK_USER_AGENT).toBe(`${SDK_LIBRARY_NAME}/${SDK_VERSION}`);
+    expect(NATIVE_USER_AGENT).toBe(`DatalyrSDK-ReactNative/${SDK_VERSION}`);
   });
 
   test('the library name is the exact string server-side platform detection keys on', () => {
