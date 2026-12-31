@@ -48,6 +48,11 @@ describe('ignored config options warn at runtime', () => {
     expect(warn.mock.calls[0]?.[0]).toContain('collection is NOT limited');
   });
 
+  it('names ipEchoHost, which is no longer needed', () => {
+    freshWarn()({ apiKey: 'k', ipEchoHost: 'v4.example.com' });
+    expect(warn.mock.calls[0]?.[0]).toContain('ipEchoHost');
+  });
+
   it('flags endpoint when it is silently discarded', () => {
     // endpoint IS read — but only with useServerTracking: false. Otherwise
     // http-client hardcodes the ingest URL and the value vanishes.

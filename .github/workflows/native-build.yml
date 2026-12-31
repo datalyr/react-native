@@ -12,6 +12,8 @@ on:
       - 'app.plugin.js'
       - 'package.json'
       - 'scripts/check-app.sh'
+      - 'scripts/check-ios-note.sh'
+      - 'tests/ios/**'
       - '.github/workflows/native-build.yml'
   schedule:
     - cron: '47 13 * * 1'
@@ -42,6 +44,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+      - name: Test the Swift code
+        if: matrix.platform == 'ios'
+        run: bash scripts/check-ios-note.sh
       - run: npm ci --legacy-peer-deps
       - run: npm run build
       - run: npm pack

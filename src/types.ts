@@ -122,13 +122,7 @@ export interface DatalyrConfig {
   /** Enable attribution tracking (deep links, install referrer). Default: true */
   enableAttribution?: boolean;
 
-  /**
-   * Optional (iOS install lookup): an IPv4-only hostname (no scheme, no path) that serves
-   * DATALYR's IP echo (`GET /attribution/ip-echo`). Unset or empty (the default) turns the
-   * echo off and the SDK makes no such request. Even when set, the SDK asks only when the
-   * install lookup's own miss answer says the workspace has it on, at most once per
-   * install, never after an ATT refusal or on a match, and never inside initialize().
-   */
+  /** @deprecated **IGNORED — not read anywhere.** No longer needed; setting it has no effect. */
   ipEchoHost?: string;
 
   /**

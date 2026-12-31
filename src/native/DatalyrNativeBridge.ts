@@ -75,6 +75,9 @@ interface DatalyrNativeModule {
   // Android: mark this install in noBackupFilesDir (never restored by Auto Backup)
   writeInstallMarker?(): Promise<boolean>;
 
+  // iOS: one small request over IPv4 (absent on older native builds). Same name on every build.
+  requestIPv4Note?(ticket: string, anonymousId: string, host: string | null): Promise<string | null>;
+
   // SDK Availability
   getSDKAvailability(): Promise<{
     appleSearchAds: boolean;
@@ -262,6 +265,25 @@ export const PlayInstallReferrerNativeBridge = {
       return await DatalyrPlayInstallReferrer.getInstallReferrer();
     } catch (error) {
       sdkDebugLog('[Datalyr/PlayInstallReferrer] Get referrer failed:', error);
+      return null;
+    }
+  },
+};
+
+// MARK: - IPv4 note bridge (iOS only)
+
+export const IPv4NoteBridge = {
+  /** False on Android, in Expo Go and with native code older than this function. */
+  isAvailable(): boolean {
+    return Platform.OS === 'ios' && typeof DatalyrNative?.requestIPv4Note === 'function';
+  },
+
+  /** The body of the server's answer, or null. `host`: null for the default one. */
+  async request(ticket: string, anonymousId: string, host: string | null): Promise<string | null> {
+    if (!this.isAvailable()) return null;
+    try {
+      return await DatalyrNative!.requestIPv4Note!(ticket, anonymousId, host);
+    } catch {
       return null;
     }
   },

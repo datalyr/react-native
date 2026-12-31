@@ -95,6 +95,14 @@ await Datalyr.reset();
 
 If no event arrives, add `debug: true` to `initialize()`. Then read the Metro console.
 
+## What install matching sends
+
+On iOS the SDK asks DATALYR on the first launches which ad tap an install came from. That request
+carries the SDK's own anonymous id, the tracking permission, the time of the first launch, and the
+platform, iOS version, device model, language and time zone. If the server asks, the SDK sends one
+extra request over IPv4, used to match an install to its ad tap. It carries the anonymous id and
+follows the workspace's install-matching setting.
+
 ## Set up with an AI agent
 
 Your AI agent can install the SDK for you. Connect the agent to the DATALYR MCP server at `https://mcp.datalyr.com/mcp`. Then ask it to install tracking. See [DATALYR MCP](https://docs.datalyr.com/datalyr-mcp).
