@@ -61,10 +61,12 @@ export const STORAGE_KEYS = {
   IP_ECHO_ATTEMPTED: '@datalyr/ip_echo_attempted',
   // app_install went out before Apple Search Ads answered: `$asa_attribution` follows once.
   ASA_FOLLOW_UP_OWED: '@datalyr/asa_follow_up_owed',
-  // Android: Google Play's answer about this install, kept for good. The second one is as
+  // Android: Google Play's answer about this install. The second one is as
   // above: app_install went out before it, so `$install_referrer` follows once.
   PLAY_REFERRER: '@datalyr/play_referrer',
   PLAY_REFERRER_FOLLOW_UP_OWED: '@datalyr/play_referrer_follow_up_owed',
+  // A signed-in user logged out: the answer was about them and is not used or asked for again.
+  PLAY_REFERRER_RETIRED: '@datalyr/play_referrer_retired',
   // iOS: tracking was allowed mid-launch, so that launch's events went without the IDFA.
   ATT_ID_WITHHELD: '@datalyr/att_id_withheld',
 } as const;

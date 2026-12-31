@@ -1142,6 +1142,7 @@ export class AttributionManager {
     // Google Play's answer is about that install too (a restored backup brings the old one).
     await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER);
     await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER_FOLLOW_UP_OWED);
+    await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER_RETIRED);
     debugLog('Attribution data cleared');
   }
 

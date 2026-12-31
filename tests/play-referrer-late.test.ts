@@ -56,7 +56,7 @@ const launch = (native: jest.Mock | null, disk: Map<string, string> = new Map(),
   };
   const started = sdk.initialize({ apiKey: 'dk_test', enableAutoEvents: false });
   return {
-    sdk, started, integration, disk: store!,
+    sdk, started, integration, disk: store!, sent,
     named: (name: string) => sent.filter((e) => e.event === name).map((e) => e.properties),
   };
 };
@@ -189,12 +189,16 @@ describe('asking Google Play', () => {
     const disk = storedAd({}, {
       '@datalyr/first_launch_time': '2026-01-01T00:00:00.000Z',
       '@datalyr/play_referrer': { ...answer('gclid=old-install'), gclid: 'old-install' },
+      '@datalyr/play_referrer_retired': true,
     });
     const now = Date.now();
     const native = playAnswers(PLAY_AD);
-    const { named } = launch(native, disk, 'bare', { backupMarkerPresent: false, containerCreatedAtMs: now - 60_000, lastUpdateTimeMs: now - 60_000 });
+    const { sdk, named } = launch(native, disk, 'bare', { backupMarkerPresent: false, containerCreatedAtMs: now - 60_000, lastUpdateTimeMs: now - 60_000 });
     await wait(1000);
     expect(named('app_install')[0]).toMatchObject({ install_type: 'reinstall', gclid: 'play-click' });
+    await sdk.track('purchase');
+    await wait(1000);
+    expect(named('purchase')[0].gclid).toBe('play-click');
   });
 });
 
@@ -231,6 +235,136 @@ describe('reset() before Google Play answered', () => {
     await sdk.reset();
     await wait(60_000);
     expect(named('$install_referrer')).toHaveLength(1);
+  });
+});
+
+describe('how long the answer is used', () => {
+  const DAY = 24 * 3600 * 1000;
+  const purchase = async ({ sdk, named }: ReturnType<typeof launch>) => {
+    await sdk.track('purchase');
+    await wait(1000);
+    return named('purchase').pop();
+  };
+
+  it('on other events until 90 days after the install', async () => {
+    const first = launch(playAnswers(PLAY_AD));
+    await wait(1000);
+    jest.setSystemTime(Date.now() + 89 * DAY);
+    const early = launch(playAnswers(null), first.disk);
+    await wait(1000);
+    expect((await purchase(early)).gclid).toBe('play-click');
+    jest.setSystemTime(Date.now() + DAY);
+    // The app was open all the time.
+    expect((await purchase(early)).gclid).toBeUndefined();
+    const late = launch(playAnswers(null), early.disk);
+    await wait(1000);
+    const properties = await purchase(late);
+    expect(properties.gclid).toBeUndefined();
+    expect(properties.utm_source).toBeUndefined();
+    expect(late.sdk.getPlayInstallReferrer()).toBeNull();
+  });
+
+  it('install time unknown: until 90 days after it was stored', async () => {
+    const first = launch(playAnswers(PLAY_AD));
+    await wait(1000);
+    first.disk.set('@datalyr/first_launch_time', '"unknown"');
+    const early = launch(playAnswers(null), first.disk);
+    await wait(1000);
+    expect((await purchase(early)).gclid).toBe('play-click');
+    jest.setSystemTime(Date.now() + 90 * DAY);
+    const late = launch(playAnswers(null), early.disk);
+    await wait(1000);
+    expect((await purchase(late)).gclid).toBeUndefined();
+  });
+
+  it('a late $install_referrer carries it after 90 days too', async () => {
+    const first = launch(playAnswers(failure('PLAY_REFERRER_ERROR')));
+    await wait(1000);
+    jest.setSystemTime(Date.now() + 91 * DAY);
+    const second = launch(playAnswers(PLAY_AD), first.disk);
+    await wait(1000);
+    expect(second.named('$install_referrer')[0].gclid).toBe('play-click');
+  });
+
+  it('not once a signed-in user has logged out, and Google Play is not asked again', async () => {
+    const first = launch(playAnswers(PLAY_AD));
+    await wait(1000);
+    await first.sdk.identify('user_a');
+    expect((await purchase(first)).gclid).toBe('play-click');
+    void first.sdk.track('last_of_a');
+    void first.sdk.reset();
+    void first.sdk.identify('user_b');
+    expect((await purchase(first)).gclid).toBeUndefined();
+    expect(first.named('last_of_a')[0].gclid).toBe('play-click');
+    expect(first.sdk.getPlayInstallReferrer()).toBeNull();
+    expect([...first.disk.values()].join()).not.toContain('play-click');
+
+    const native = playAnswers(PLAY_AD);
+    const second = launch(native, first.disk);
+    await wait(60_000);
+    expect((await purchase(second)).gclid).toBeUndefined();
+    expect(native).not.toHaveBeenCalled();
+  });
+
+  it('a stored user who leaves before start-up has loaded them: the same', async () => {
+    const first = launch(playAnswers(PLAY_AD));
+    await wait(1000);
+    await first.sdk.identify('user_a');
+    await wait(1000);
+    const second = launch(playAnswers(PLAY_AD), first.disk);
+    void second.sdk.reset();
+    await wait(1000);
+    expect((await purchase(second)).gclid).toBeUndefined();
+    expect(second.disk.has('@datalyr/play_referrer')).toBe(false);
+  });
+
+  it('an answer that arrives after the logout is not used or stored', async () => {
+    const { sdk, disk, named } = launch(jest.fn(() => new Promise((resolve) => { setTimeout(() => resolve(PLAY_AD), 20_000); })) as any);
+    await wait(15_000);
+    await sdk.identify('user_a');
+    await sdk.reset();
+    await wait(60_000);
+    await sdk.track('purchase');
+    await wait(1000);
+    expect(named('purchase')[0].gclid).toBeUndefined();
+    expect(disk.has('@datalyr/play_referrer')).toBe(false);
+  });
+
+  it('nobody was signed in: reset() keeps it', async () => {
+    const first = launch(playAnswers(PLAY_AD));
+    await wait(1000);
+    await first.sdk.reset();
+    expect((await purchase(first)).gclid).toBe('play-click');
+    const second = launch(playAnswers(null), first.disk);
+    await wait(1000);
+    expect((await purchase(second)).gclid).toBe('play-click');
+  });
+});
+
+describe('the event id of $install_referrer', () => {
+  const owedAgain = (disk: Map<string, string>) => new Map([...disk, ['@datalyr/play_referrer_follow_up_owed', 'true']]);
+  const lateId = ({ sent }: ReturnType<typeof launch>) => sent.filter((e) => e.event === '$install_referrer').map((e) => e.eventId);
+  const late = () => playAnswers(failure('PLAY_REFERRER_ERROR'), PLAY_AD);
+
+  it('is the same when a later launch of the same install repeats it', async () => {
+    const first = launch(late());
+    await wait(60_000);
+    const second = launch(late(), owedAgain(first.disk));
+    await wait(60_000);
+    expect(lateId(first)).toHaveLength(1);
+    expect(lateId(second)).toEqual(lateId(first));
+  });
+
+  it('is another one for a new install that got the backup of the old one', async () => {
+    const first = launch(late());
+    await wait(3 * 3600_000);
+    const now = Date.now();
+    const second = launch(late(), first.disk, 'bare', { backupMarkerPresent: false, containerCreatedAtMs: now - 60_000, lastUpdateTimeMs: now - 60_000 });
+    await wait(60_000);
+    expect(second.named('app_install')[0].install_type).toBe('reinstall');
+    expect(second.sdk.getAnonymousId()).toBe(first.sdk.getAnonymousId());
+    expect(lateId(second)).toHaveLength(1);
+    expect(lateId(second)).not.toEqual(lateId(first));
   });
 });
 

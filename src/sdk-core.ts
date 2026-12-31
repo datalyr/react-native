@@ -87,6 +87,7 @@ const LATE_INSTALL_ANSWERS = [
     pending: () => appleSearchAdsIntegration.isAvailable() && !appleSearchAdsIntegration.hasFetched(),
     answered: () => appleSearchAdsIntegration.hasFetched(),
     worthSending: () => appleSearchAdsIntegration.hasAttribution(),
+    install: () => '',
   },
   {
     event: '$install_referrer',
@@ -94,6 +95,8 @@ const LATE_INSTALL_ANSWERS = [
     pending: () => playInstallReferrerIntegration.isAvailable() && !playInstallReferrerIntegration.hasAnswered(),
     answered: () => playInstallReferrerIntegration.hasAnswered(),
     worthSending: () => true,
+    // For the event id: Android's backup brings the anonymous id to a new install.
+    install: () => `_${attributionManager.installTimeMsValue()}`,
   },
 ] as const;
 
@@ -1489,11 +1492,11 @@ export class DatalyrSDKCore {
    */
   private async sendOwedFollowUps(): Promise<void> {
     if (!this.state.initialized) return;
-    for (const { event, owedKey, answered, worthSending } of LATE_INSTALL_ANSWERS) {
+    for (const { event, owedKey, answered, worthSending, install } of LATE_INSTALL_ANSWERS) {
       if (!answered() || !this.followUpsOwed.delete(event)) continue;
       const properties = {
         // Fixed, so that one sent but not stored counts once when a later launch repeats it.
-        event_id: `${event.slice(1)}_${this.state.anonymousId}`,
+        event_id: `${event.slice(1)}_${this.state.anonymousId}${install()}`,
         ...(attributionManager.getInstallClassification() ?? {}),
       };
       if (!worthSending() || await this.trackAt(event, properties)) {
@@ -1502,8 +1505,8 @@ export class DatalyrSDKCore {
     }
   }
 
-  /** reset(): an install answer still owed belongs to the signed-in user who leaves, if any. */
-  private async dropFollowUpsOf(leaving: Identity): Promise<void> {
+  /** reset(): install answers, sent or still owed, belong to the signed-in user who leaves, if any. */
+  private async dropInstallAnswersOf(leaving: Identity): Promise<void> {
     let signedIn = !!leaving.userId && !leaving.provisional;
     if (!leaving.userId) {
       // Early in a launch the stored user may not be loaded yet.
@@ -1516,7 +1519,10 @@ export class DatalyrSDKCore {
     if (!signedIn) return;
     this.followUpsDropped = true;
     this.followUpsOwed.clear();
-    await Promise.all(LATE_INSTALL_ANSWERS.map(({ owedKey }) => this.u.Storage.removeItem(this.u.STORAGE_KEYS[owedKey])));
+    await Promise.all([
+      playInstallReferrerIntegration.retire(),
+      ...LATE_INSTALL_ANSWERS.map(({ owedKey }) => this.u.Storage.removeItem(this.u.STORAGE_KEYS[owedKey])),
+    ]);
   }
 
   /**
@@ -1697,7 +1703,6 @@ export class DatalyrSDKCore {
       // An install lookup still in the air was asked by the user who leaves.
       if (this.deferredLookupAsker && leaving.userId && !leaving.provisional) this.deferredLookupAsker.left = true;
       const lookupClosed = attributionManager.closeDeferredLookupIfSent();
-      const followUpsChecked = this.followUpsChecked = this.dropFollowUpsOf(leaving);
 
       // Events that wait for the end of a slow start stay the leaving user's. Before the ids
       // are loaded they cannot be told apart, so they are dropped.
@@ -1710,6 +1715,7 @@ export class DatalyrSDKCore {
 
       // Their session ends as theirs; first, so that its end still carries their attribution.
       const session = this.autoEventsManager?.replaceSession(leaving);
+      const followUpsChecked = this.followUpsChecked = this.dropInstallAnswersOf(leaving);
 
       this.state.currentUserId = undefined;
       this.currentUserProvisional = false;
@@ -2370,6 +2376,10 @@ export class DatalyrSDKCore {
     const identity = moment?.identity ?? this.identity();
     const sessionId = moment?.sessionId ?? this.state.sessionId;
     const attributionData = moment?.attribution ?? attributionManager.getAttributionData();
+    const isInstallEvent = PLAY_REFERRER_EVENTS.includes(eventName);
+    const playAnswer = eventName === '$sdk_first_launch_existing' ? {}
+      : isInstallEvent ? playInstallReferrerIntegration.getInstallAttributionData()
+        : playInstallReferrerIntegration.getAttributionData();
     const deviceInfo = await this.u.getDeviceInfo();
     const deviceContext = await this.u.createDeviceContext();
 
@@ -2393,9 +2403,8 @@ export class DatalyrSDKCore {
     // Google Play's answer is one set, never mixed with a stored ad. On the install events it
     // goes before a stored ad when it names one itself; elsewhere it only fills in when no ad
     // is stored (hasStoredAd).
-    const playAnswer = eventName === '$sdk_first_launch_existing' ? {} : playInstallReferrerIntegration.getAttributionData();
     const playHasAd = playReferrerHasAd(playAnswer);
-    const usePlay = (playHasAd && PLAY_REFERRER_EVENTS.includes(eventName)) || !hasStoredAd(attributionData);
+    const usePlay = (playHasAd && isInstallEvent) || !hasStoredAd(attributionData);
     const playReferrer = usePlay ? playAnswer : {};
     const storedAttribution = usePlay && playHasAd ? withoutAd(attributionData) : attributionData;
 
