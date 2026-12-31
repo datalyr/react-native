@@ -5,7 +5,9 @@ All notable changes to the DATALYR React Native SDK will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.12.0] - 2026-12-30
+
+Minor version. More installs are tied to their ad when the first try gets no answer. No public function went away and there is no new setting. Read the upgrade notes below.
 
 ### Added
 - iOS: `$asa_attribution`, sent once when Apple Search Ads answers after `app_install` went out. It carries the same `asa_*` fields. Not sent once a signed-in user has logged out.
@@ -19,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: after an error Google Play is asked twice more in the background, about 2 and 6 seconds later. Its answer is stored and used on later launches: on `app_install` and `$install_referrer` as below, on other events until 90 days after the install or until a signed-in user logs out. Google Play is not asked again for the next user.
 - Android: Google Play's answer is sent as one set. On `app_install` and `$install_referrer` it replaces stored attribution when it has a click id or a non-organic UTM. On other events it only fills in when no click id, UTM, `lyr` tag or ad id is stored. Properties you pass to an event still win.
 - Android: `getInstallReferrer` of the native module now rejects with a reason instead of resolving `null`. The SDK handles both, so older JavaScript and older native code keep working. This needs a new native build.
+- Android: `getPlayInstallReferrer()` returns `null` 90 days after the install, and once a signed-in user has logged out.
 - `appleSearchAdsIntegration.hasFetched()` is true only when Apple has answered, not after a failure.
 - iOS: when an install lookup finds no match and the server asks for it, the SDK sends one extra request over IPv4. The answer goes with the `$attribution_match` event and is used to match the install to its ad tap. This follows the workspace's install-matching setting. App start does not wait for it. This needs a new native build; without it nothing extra is sent.
 - iOS: the install lookup always sends `install_time`, the time of the install's first SDK launch.
@@ -29,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - iOS: a web match counts as answered only after its event is stored, so an app that is closed in between does not lose it. A match that is sent again has the same event id.
 - iOS: a web match that arrives after `reset()` is no longer given to the next user when a signed-in user logged out. It is sent once for the user who asked. After `reset()`, a lookup that may have reached the server is not asked again.
+
+### Upgrade notes
+- Update the package and make a new native build (`pod install` in a bare app, a new development or store build with Expo). An over-the-air update alone is not enough: the parts that need new native code then stay off.
+- Remove `ipEchoHost` if you set it.
+- Test before you release: a first install, sign-in, sign-out and a purchase.
+- Coming from an older version: also read the upgrade notes of [1.11.0](#1110---2026-12-23) and the install change of [1.9.0](#190---2026-11-25).
 
 ## [1.11.0] - 2026-12-23
 

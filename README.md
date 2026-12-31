@@ -64,6 +64,10 @@ iOS: after the user allows tracking, the advertising ID is sent from the next ap
 
 Find your API key in DATALYR under **Settings → API**. The key starts with `dk_`.
 
+## Update
+
+Run `npx expo install @datalyr/react-native@latest`, then make a new native build: `pod install` in a bare app, a new development or store build with Expo. An over-the-air update alone does not bring new native code. The [changelog](CHANGELOG.md) says what changed and what to test.
+
 ## Quick start
 
 ```typescript
@@ -95,13 +99,16 @@ await Datalyr.reset();
 
 If no event arrives, add `debug: true` to `initialize()`. Then read the Metro console.
 
-## What install matching sends
+## How installs are matched
 
 On iOS the SDK asks DATALYR on the first launches which ad tap an install came from. That request
 carries the SDK's own anonymous id, the tracking permission, the time of the first launch, and the
 platform, iOS version, device model, language and time zone. If the server asks, the SDK sends one
 extra request over IPv4, used to match an install to its ad tap. It carries the anonymous id and
 follows the workspace's install-matching setting.
+
+On Android the SDK reads the Google Play install referrer. `getPlayInstallReferrer()` returns it until
+90 days after the install, or until a signed-in user logs out. After that it returns `null`.
 
 ## Set up with an AI agent
 
