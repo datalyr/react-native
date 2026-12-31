@@ -50,7 +50,7 @@ import {
 } from './install-signals';
 import { createHttpClient, HttpClient, utf8ByteLength } from './http-client';
 import { createEventQueue, DEFAULT_MAX_QUEUE_SIZE, EventQueue } from './event-queue';
-import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
+import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, hasClickIdOrUtm, playReferrerHasAd, withoutAd, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
 import { journeyManager } from './journey';
 import { AutoEventsManager, EventMoment, Identity } from './auto-events';
 import { ConversionValueEncoder, ConversionTemplates } from './ConversionValueEncoder';
@@ -79,6 +79,27 @@ const asText = (value: unknown): string => {
     return JSON.stringify(value) ?? '';
   }
 };
+
+/** Install answers that can come after app_install, and the event that then carries each one. */
+const LATE_INSTALL_ANSWERS = [
+  {
+    event: '$asa_attribution',
+    owedKey: 'ASA_FOLLOW_UP_OWED',
+    pending: () => appleSearchAdsIntegration.isAvailable() && !appleSearchAdsIntegration.hasFetched(),
+    answered: () => appleSearchAdsIntegration.hasFetched(),
+    worthSending: () => appleSearchAdsIntegration.hasAttribution(),
+  },
+  {
+    event: '$install_referrer',
+    owedKey: 'PLAY_REFERRER_FOLLOW_UP_OWED',
+    pending: () => playInstallReferrerIntegration.isAvailable() && !playInstallReferrerIntegration.hasAnswered(),
+    answered: () => playInstallReferrerIntegration.hasAnswered(),
+    worthSending: () => true,
+  },
+] as const;
+
+/** Events that carry Google Play's answer instead of a stored ad. */
+const PLAY_REFERRER_EVENTS = ['app_install', '$install_referrer'];
 
 // Longest an attribution lookup's body may take after its headers arrived.
 const LOOKUP_BODY_LIMIT_MS = 30_000;
@@ -121,6 +142,7 @@ export interface PlatformUtils {
     DEFERRED_LOOKUP_NEEDS_ATT_STATUS: string;
     IP_ECHO_ATTEMPTED: string;
     ASA_FOLLOW_UP_OWED: string;
+    PLAY_REFERRER_FOLLOW_UP_OWED: string;
     ATT_ID_WITHHELD: string;
   };
 }
@@ -206,8 +228,8 @@ export class DatalyrSDKCore {
   // Who asked the last lookup of this launch. `left`: a signed-in user, who has logged out
   // since. In memory only.
   private deferredLookupAsker: (Omit<EventMoment, 'timestamp'> & { left: boolean }) | null = null;
-  // app_install went out before Apple Search Ads answered (STORAGE_KEYS.ASA_FOLLOW_UP_OWED).
-  private asaFollowUpOwed = false;
+  // Install answers that app_install went out without (LATE_INSTALL_ANSWERS), by event name.
+  private followUpsOwed = new Set<string>();
   /** The background timeout retry, when one was started (tests await it). */
   protected timeoutRetryTask: Promise<void> | null = null;
   /** The background send of a miss event that waits for the IP echo (tests await it). */
@@ -511,15 +533,16 @@ export class DatalyrSDKCore {
         await attributionManager.markInstallTracked();
       } else if (attributionManager.isInstall()) {
         const installData = await attributionManager.trackInstall();
-        const withoutAsa = appleSearchAdsIntegration.isAvailable() && !appleSearchAdsIntegration.hasFetched();
+        const missing = LATE_INSTALL_ANSWERS.filter((answer) => answer.pending());
         await this.track('app_install', {
           platform: this.platformName(),
           sdk_version: SDK_VERSION,
           ...this.variantFields(),
-          ...installData,
+          // createEventPayload adds the ad: the stored one, or Google Play's instead.
+          ...withoutAd(installData),
           ...(attributionManager.getInstallClassification() ?? {}),
         });
-        if (withoutAsa) await this.u.Storage.setItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED, true);
+        for (const { owedKey } of missing) await this.u.Storage.setItem(this.u.STORAGE_KEYS[owedKey], true);
         // commit the first-launch marker only AFTER app_install is durably enqueued —
         // a crash before this re-fires app_install next launch instead of losing it.
         await attributionManager.markInstallTracked();
@@ -529,7 +552,7 @@ export class DatalyrSDKCore {
       // false): after app_install and not awaited, so initialize() never waits for it.
       this.startOwedTimeoutRetry();
 
-      void this.loadAsaFollowUp(stopped);
+      void this.loadFollowUps(stopped);
 
       // Loud, once: on iOS without the native pods every SKAN / IDFA / Apple Search Ads
       // call is a silent no-op. Expo Go can't load them; a dev build with pod install can.
@@ -1440,25 +1463,28 @@ export class DatalyrSDKCore {
     }
   }
 
-  /** Whether an earlier launch or this one still owes `$asa_attribution`; sends it if it can. */
-  private async loadAsaFollowUp(stopped: () => boolean): Promise<void> {
-    if (!appleSearchAdsIntegration.isAvailable()) return;
-    const owed = await this.u.Storage.getItem<boolean>(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
-    if (stopped()) return;
-    this.asaFollowUpOwed = owed === true;
-    await this.sendOwedAsaFollowUp();
+  /** Which follow-up events this launch or an earlier one still owes; sends what it can. */
+  private async loadFollowUps(stopped: () => boolean): Promise<void> {
+    for (const { event, owedKey } of LATE_INSTALL_ANSWERS) {
+      const owed = await this.u.Storage.getItem<boolean>(this.u.STORAGE_KEYS[owedKey]);
+      if (stopped()) return;
+      if (owed === true) this.followUpsOwed.add(event);
+    }
+    await this.sendOwedFollowUps();
   }
 
   /**
-   * Apple Search Ads answered after app_install went out: send its answer once, as
-   * `$asa_attribution`. createEventPayload adds the asa_* fields.
+   * Send each install answer that came after app_install once, as its own event.
+   * createEventPayload adds the answer's fields.
    */
-  private async sendOwedAsaFollowUp(): Promise<void> {
-    if (!this.asaFollowUpOwed || !this.state.initialized || !appleSearchAdsIntegration.hasFetched()) return;
-    this.asaFollowUpOwed = false;
-    if (appleSearchAdsIntegration.hasAttribution() &&
-      !(await this.trackAt('$asa_attribution', { ...(attributionManager.getInstallClassification() ?? {}) }))) return;
-    await this.u.Storage.removeItem(this.u.STORAGE_KEYS.ASA_FOLLOW_UP_OWED);
+  private async sendOwedFollowUps(): Promise<void> {
+    if (!this.state.initialized) return;
+    for (const { event, owedKey, answered, worthSending } of LATE_INSTALL_ANSWERS) {
+      if (!answered() || !this.followUpsOwed.delete(event)) continue;
+      if (!worthSending() || await this.trackAt(event, { ...(attributionManager.getInstallClassification() ?? {}) })) {
+        await this.u.Storage.removeItem(this.u.STORAGE_KEYS[owedKey]);
+      }
+    }
   }
 
   /**
@@ -2330,6 +2356,15 @@ export class DatalyrSDKCore {
       asa_country_or_region: asaAttribution.countryOrRegion,
     } : {};
 
+    // Google Play's answer is one set, never mixed with a stored ad. On the install events it
+    // goes before a stored ad when it names one itself; elsewhere it only fills in when no
+    // click id and no UTM is stored.
+    const playAnswer = eventName === '$sdk_first_launch_existing' ? {} : playInstallReferrerIntegration.getAttributionData();
+    const playHasAd = playReferrerHasAd(playAnswer);
+    const usePlay = (playHasAd && PLAY_REFERRER_EVENTS.includes(eventName)) || !hasClickIdOrUtm(attributionData);
+    const playReferrer = usePlay ? playAnswer : {};
+    const storedAttribution = usePlay && playHasAd ? withoutAd(attributionData) : attributionData;
+
     // Use cached advertiser info (IDFA/GAID, ATT status) — cached at init, refreshed on ATT change
     const advertiserInfo = this.cachedAdvertiserInfo;
 
@@ -2394,16 +2429,11 @@ export class DatalyrSDKCore {
         // Attribution data
         // alart only on app_install / $deep_link with tracking authorized; SDK bookkeeping
         // never (attributionForEvent).
-        ...(eventName === '$sdk_first_launch_existing' ? {} : attributionForEvent(eventName, attributionData, advertiserInfo?.att_status)),
+        ...(eventName === '$sdk_first_launch_existing' ? {} : attributionForEvent(eventName, storedAttribution, advertiserInfo?.att_status)),
         // Apple Search Ads attribution (iOS)
         ...(eventName === '$sdk_first_launch_existing' ? {} : asaData),
-        // Google Play Install Referrer (Android) — gclid/gbraid/wbraid/utm_*. Fill it
-        // ONLY when the web→app bridge hasn't already recovered ad attribution, so a
-        // web-sourced gclid/utm isn't clobbered. (Was fetched at init but never merged
-        // at all, dropping Android Google Ads install attribution.)
-        ...((attributionData.gclid || attributionData.utm_source || eventName === '$sdk_first_launch_existing')
-          ? {}
-          : playInstallReferrerIntegration.getAttributionData()),
+        // Google Play Install Referrer (Android) — gclid/gbraid/wbraid/utm_*.
+        ...playReferrer,
         // Caller-supplied event properties WIN over all auto/attribution fields above.
         // cleanedEventData is eventData minus a consumed event_id (now the wire eventId).
         ...cleanedEventData,
@@ -2762,10 +2792,12 @@ export class DatalyrSDKCore {
       this.withinStartup('Reading the network status', this.initializeNetworkMonitoring()),
       // Apple Search Ads (iOS only)
       this.withinStartup('Apple Search Ads', appleSearchAdsIntegration.initialize(config.debug, () => {
-        if (!stopped()) void this.sendOwedAsaFollowUp();
+        if (!stopped()) void this.sendOwedFollowUps();
       })),
       // Google Play Install Referrer (Android only)
-      this.withinStartup('Play install referrer', playInstallReferrerIntegration.initialize()),
+      this.withinStartup('Play install referrer', playInstallReferrerIntegration.initialize(() => {
+        if (!stopped()) void this.sendOwedFollowUps();
+      })),
       // register for SKAdNetwork / AdAttributionKit attribution once at init (iOS-only;
       // the bridge no-ops off-iOS and swallows-and-logs any failure). Without this the first
       // SKAN conversion-value update could be dropped for not being registered.

@@ -9,12 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - iOS: `$asa_attribution`, sent once when Apple Search Ads answers after `app_install` went out. It carries the same `asa_*` fields.
+- Android: `$install_referrer`, sent once per install when Google Play answers after `app_install` went out. It carries the same fields. Not for users who installed before the app had the SDK.
 
 ### Changed
 - iOS: an install lookup that got no usable answer is asked again when the network returns or the app comes forward. Only in the first hour after the install, at least 30 seconds apart, at most three attempts per install as before. `initialize()` does not wait for it.
 - iOS: `deferredLookupTimeoutRetry` is on by default. Set it to `false` to turn it off.
 - iOS: without a connection the install lookup is not sent and costs no attempt.
 - iOS: Apple Search Ads is asked up to three times, 5 seconds apart, when Apple answers 404. App start waits for the first try only. This needs a new native build.
+- Android: after an error Google Play is asked twice more in the background, about 2 and 6 seconds later. Its answer is stored and used on later launches.
+- Android: Google Play's answer is sent as one set. On `app_install` and `$install_referrer` it replaces stored attribution when it has a click id or a non-organic UTM. On other events it only fills in when no click id and no UTM is stored. Properties you pass to an event still win.
+- Android: `getInstallReferrer` of the native module now rejects with a reason instead of resolving `null`. The SDK handles both, so older JavaScript and older native code keep working. This needs a new native build.
 - `appleSearchAdsIntegration.hasFetched()` is true only when Apple has answered, not after a failure.
 
 ### Fixed

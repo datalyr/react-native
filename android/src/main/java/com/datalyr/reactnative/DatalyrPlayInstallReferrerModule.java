@@ -32,6 +32,12 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
     private static final String TAG = "DatalyrPlayReferrer";
     private static final String MODULE_NAME = "DatalyrPlayInstallReferrer";
 
+    // Why there is no referrer. The JavaScript side tries again after an error only; older
+    // JavaScript reads every rejection as "no referrer".
+    private static final String ERROR = "PLAY_REFERRER_ERROR";
+    private static final String NOT_AVAILABLE = "PLAY_REFERRER_NOT_AVAILABLE";
+    private static final String NO_ANSWER = "PLAY_REFERRER_NO_ANSWER";
+
     private final ReactApplicationContext reactContext;
 
     public DatalyrPlayInstallReferrerModule(ReactApplicationContext context) {
@@ -68,6 +74,8 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
      * - installCompleteTimestamp: When install was completed (ms) - Android 10+
      * - gclid: Google Ads click ID (if present)
      * - utmSource, utmMedium, utmCampaign, etc.
+     *
+     * Rejects with ERROR, NOT_AVAILABLE or NO_ANSWER when there is none.
      */
     @ReactMethod
     public void getInstallReferrer(final Promise promise) {
@@ -86,6 +94,10 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
                         case InstallReferrerClient.InstallReferrerResponse.OK:
                             try {
                                 ReferrerDetails details = referrerClient.getInstallReferrer();
+                                if (details == null || details.getInstallReferrer() == null) {
+                                    if (settled.compareAndSet(false, true)) promise.reject(NO_ANSWER, "Google Play has no referrer");
+                                    break;
+                                }
                                 WritableMap result = parseReferrerDetails(details);
                                 if (settled.compareAndSet(false, true)) promise.resolve(result);
                             } catch (Exception e) {
@@ -93,7 +105,7 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
                                 // when the connection was lost in the meantime, and this runs on
                                 // the main thread, where that would crash the app.
                                 Log.e(TAG, "Failed to get install referrer", e);
-                                if (settled.compareAndSet(false, true)) promise.resolve(null);
+                                if (settled.compareAndSet(false, true)) promise.reject(ERROR, "Reading the install referrer failed");
                             } finally {
                                 endConnection(referrerClient);
                             }
@@ -101,19 +113,19 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
 
                         case InstallReferrerClient.InstallReferrerResponse.FEATURE_NOT_SUPPORTED:
                             Log.d(TAG, "Install referrer not supported on this device");
-                            if (settled.compareAndSet(false, true)) promise.resolve(null);
+                            if (settled.compareAndSet(false, true)) promise.reject(NOT_AVAILABLE, "Install referrer not supported");
                             endConnection(referrerClient);
                             break;
 
                         case InstallReferrerClient.InstallReferrerResponse.SERVICE_UNAVAILABLE:
                             Log.d(TAG, "Install referrer service unavailable");
-                            if (settled.compareAndSet(false, true)) promise.resolve(null);
+                            if (settled.compareAndSet(false, true)) promise.reject(ERROR, "Install referrer service unavailable");
                             endConnection(referrerClient);
                             break;
 
                         default:
                             Log.d(TAG, "Install referrer unknown response: " + responseCode);
-                            if (settled.compareAndSet(false, true)) promise.resolve(null);
+                            if (settled.compareAndSet(false, true)) promise.reject(ERROR, "Install referrer response " + responseCode);
                             endConnection(referrerClient);
                             break;
                     }
@@ -123,12 +135,13 @@ public class DatalyrPlayInstallReferrerModule extends ReactContextBaseJavaModule
                 public void onInstallReferrerServiceDisconnected() {
                     Log.d(TAG, "Install referrer service disconnected");
                     // Settle the promise so SDK init never hangs on a lost connection.
-                    if (settled.compareAndSet(false, true)) promise.resolve(null);
+                    if (settled.compareAndSet(false, true)) promise.reject(ERROR, "Install referrer service disconnected");
                 }
             });
         } catch (Throwable e) {
             Log.e(TAG, "Failed to start install referrer client", e);
-            if (settled.compareAndSet(false, true)) promise.resolve(null);
+            // LinkageError: the Play library is not in this build.
+            if (settled.compareAndSet(false, true)) promise.reject(e instanceof LinkageError ? NOT_AVAILABLE : ERROR, "Starting the install referrer client failed");
         }
     }
 
