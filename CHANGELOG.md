@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: Google Play's answer is sent as one set. On `app_install` and `$install_referrer` it replaces stored attribution when it has a click id or a non-organic UTM. On other events it only fills in when no click id, UTM, `lyr` tag or ad id is stored. Properties you pass to an event still win.
 - Android: `getInstallReferrer` of the native module now rejects with a reason instead of resolving `null`. The SDK handles both, so older JavaScript and older native code keep working. This needs a new native build.
 - `appleSearchAdsIntegration.hasFetched()` is true only when Apple has answered, not after a failure.
+- iOS: when an install lookup finds no match and the server asks for it, the SDK sends one extra request over IPv4. The answer goes with the `$attribution_match` event and is used to match the install to its ad tap. This follows the workspace's install-matching setting. App start does not wait for it. This needs a new native build; without it nothing extra is sent.
+- iOS: the install lookup always sends `install_time`, the time of the install's first SDK launch.
+
+### Deprecated
+- `ipEchoHost` is no longer used. The option stays in the types and is ignored, and the request it turned on is gone.
 
 ### Fixed
 - iOS: a web match counts as answered only after its event is stored, so an app that is closed in between does not lose it. A match that is sent again has the same event id.

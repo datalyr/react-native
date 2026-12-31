@@ -5,6 +5,7 @@ import { classifyInstall, restoredOntoNewInstall, type InstallClassification } f
 import { InstallSignalsBridge } from './native/DatalyrNativeBridge';
 import { journeyManager } from './journey';
 import { ASK_AGAIN_MAX_REQUESTS } from './deferred-lookup-request';
+import { ipNoteLimit } from './ip-note';
 import { NATIVE_CALL_LIMIT_MS, withTimeLimit } from './time-limit';
 
 /** The first-launch install classification, decided once (1.8.0). */
@@ -1151,6 +1152,7 @@ export class AttributionManager {
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_ATTEMPTS, null);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_SENT, null);
     await this.setLookupValue(STORAGE_KEYS.DEFERRED_LOOKUP_REQUESTS, null);
+    await ipNoteLimit.clear();
     // Google Play's answer is about that install too (a restored backup brings the old one).
     await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER);
     await Storage.removeItem(STORAGE_KEYS.PLAY_REFERRER_FOLLOW_UP_OWED);

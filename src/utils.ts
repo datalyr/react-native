@@ -53,7 +53,10 @@ export const STORAGE_KEYS = {
   // Set when the server declined the lookup for ATT while the native module was missing
   // (no ATT status to send); lookups are skipped until the module reports a status.
   DEFERRED_LOOKUP_NEEDS_ATT_STATUS: '@datalyr/deferred_lookup_needs_att_status',
-  // Set once the IP echo token was asked for on this install (at most once per install).
+  // The IPv4 requests of this install, and set once a note is in a stored event (ip-note.ts).
+  IP_NOTE_REQUESTS: '@datalyr/ip_note_requests',
+  IP_NOTE_USED: '@datalyr/ip_note_used',
+  // Not used since ipEchoHost is ignored. Kept because STORAGE_KEYS is public.
   IP_ECHO_ATTEMPTED: '@datalyr/ip_echo_attempted',
   // app_install went out before Apple Search Ads answered: `$asa_attribution` follows once.
   ASA_FOLLOW_UP_OWED: '@datalyr/asa_follow_up_owed',
@@ -712,6 +715,7 @@ export function warnAboutIgnoredOptions(config: Record<string, any>): void {
   if (config.maxEventQueueSize !== undefined) ignored.push('maxEventQueueSize (use maxQueueSize)');
   if (config.autoEvents !== undefined) ignored.push('autoEvents (use autoEventConfig)');
   if (config.retryConfig !== undefined) ignored.push('retryConfig (use maxRetries / retryDelay)');
+  if (config.ipEchoHost !== undefined) ignored.push('ipEchoHost (no longer needed)');
   if (config.respectDoNotTrack === false) {
     ignored.push('respectDoNotTrack (no consent gate exists — collection is NOT limited)');
   }

@@ -39,14 +39,11 @@ import {
   httpFailure,
 } from './deferred-lookup-request';
 import {
-  IP_V4_TOKEN_FIELD,
   appAccountTokenFromAnonymousId,
-  fetchIpV4Token,
   installTimeString,
-  ipEchoUrl,
-  shouldFetchIpEchoToken,
   shouldRetryAfterTimeout,
 } from './install-signals';
+import { IP_NOTE_FIELD, canRequestIpNote, ipNoteAsk, ipNoteLimit, requestIpNote } from './ip-note';
 import { createHttpClient, HttpClient, utf8ByteLength } from './http-client';
 import { createEventQueue, DEFAULT_MAX_QUEUE_SIZE, EventQueue } from './event-queue';
 import { attributionManager, AttributionData, presentWebMatchIds, primaryClickIdType, attributionForEvent, removeAppUserIdsUnlessAuthorized, hasStoredAd, playReferrerHasAd, withoutAd, attStatusFrom, ATT_STATUS_NAMES, ATT_NOT_AUTHORIZED_REASON } from './attribution';
@@ -103,6 +100,13 @@ const LATE_INSTALL_ANSWERS = [
 /** Events that carry Google Play's answer instead of a stored ad. */
 const PLAY_REFERRER_EVENTS = ['app_install', '$install_referrer'];
 
+/** The IPv4 note one install lookup brought: only for its own event, under the ids that asked. */
+interface LookupNote {
+  text: string;
+  anonymousId: string;
+  /** False once the ids changed or the SDK was stopped, also when it runs again. */
+  isCurrent: () => boolean;
+}
 // Longest an attribution lookup's body may take after its headers arrived.
 const LOOKUP_BODY_LIMIT_MS = 30_000;
 
@@ -142,7 +146,6 @@ export interface PlatformUtils {
     USER_ID_PROVISIONAL: string;
     LAST_IDENTITY_HASH: string;
     DEFERRED_LOOKUP_NEEDS_ATT_STATUS: string;
-    IP_ECHO_ATTEMPTED: string;
     ASA_FOLLOW_UP_OWED: string;
     PLAY_REFERRER_FOLLOW_UP_OWED: string;
     ATT_ID_WITHHELD: string;
@@ -230,6 +233,8 @@ export class DatalyrSDKCore {
   // Who asked the last lookup of this launch. `left`: a signed-in user, who has logged out
   // since. In memory only.
   private deferredLookupAsker: (Omit<EventMoment, 'timestamp'> & { left: boolean }) | null = null;
+  // The same for the lookups, also earlier ones, whose event waits for the IPv4 note.
+  private ipNoteAskers = new Set<{ left: boolean }>();
   // Install answers that app_install went out without (LATE_INSTALL_ANSWERS), by event name.
   private followUpsOwed = new Set<string>();
   // A signed-in user left: what is still owed was about them, and is not sent for the next one.
@@ -237,8 +242,8 @@ export class DatalyrSDKCore {
   private followUpsChecked: Promise<unknown> = Promise.resolve();
   /** The background timeout retry, when one was started (tests await it). */
   protected timeoutRetryTask: Promise<void> | null = null;
-  /** The background send of a miss event that waits for the IP echo (tests await it). */
-  protected ipEchoMissTask: Promise<void> | null = null;
+  /** The background send of a miss event that waits for the IPv4 note (tests await it). */
+  protected ipNoteTask: Promise<void> | null = null;
   private networkStatusUnsubscribe: (() => void) | null = null;
   private cachedAdvertiserInfo: any = null;
   private initializing: boolean = false;
@@ -605,7 +610,7 @@ export class DatalyrSDKCore {
    * track(), for an event that belongs to an earlier session and time (session_end). True once
    * the event is stored in the queue.
    */
-  private async trackAt(eventName: string, eventData?: EventData, moment?: EventMoment): Promise<boolean> {
+  private async trackAt(eventName: string, eventData?: EventData, moment?: EventMoment, note?: LookupNote): Promise<boolean> {
     try {
       if (!this.state.initialized) {
         // Queue events that arrive before init completes instead of dropping them
@@ -653,7 +658,12 @@ export class DatalyrSDKCore {
       if (name !== 'session_start' && name !== 'session_end') void this.autoEventsManager?.onEvent(name);
 
       const payload = await this.createEventPayload(name, eventData, moment);
+      // Added last, so that no log line shows it.
+      const hasNote = !!note && !!payload.eventData && !ipNoteLimit.isUsed() &&
+        note.isCurrent() && payload.anonymousId === note.anonymousId;
+      if (hasNote) payload.eventData![IP_NOTE_FIELD] = note!.text;
       const saved = await this.eventQueue.enqueue(payload);
+      if (saved && hasNote) await ipNoteLimit.markUsed();
 
       // refresh the STORAGE session-activity time on real event activity (throttled to
       // 60s), so a session doesn't wrongly expire during a long continuous-foreground stretch —
@@ -1064,8 +1074,8 @@ export class DatalyrSDKCore {
       return { sessionId, identity, attribution, timestamp: Date.now() };
     };
     // The one timeout retry marks every outcome it reports.
-    const report = (matched: boolean, reason: string, extra: Record<string, any> = {}) =>
-      this.trackAttributionMatchOutcome(matched, reason, isTimeoutRetry ? { ...extra, timeout_retry: true } : extra, askersMoment());
+    const report = (matched: boolean, reason: string, extra: Record<string, any> = {}, note?: LookupNote) =>
+      this.trackAttributionMatchOutcome(matched, reason, isTimeoutRetry ? { ...extra, timeout_retry: true } : extra, askersMoment(), note);
     this.deferredLookupFailed = false;
     if (!this.state.config?.apiKey) {
       // Not an answer from the server — a later launch with a configured key retries.
@@ -1120,11 +1130,7 @@ export class DatalyrSDKCore {
     // The one timeout retry belongs to the same attempt and spends nothing.
     const sentBefore = await attributionManager.recordDeferredLookupSent();
     if (!isTimeoutRetry) await attributionManager.recordDeferredLookupAttempt();
-    // install_time rides on the IP echo opt-in (ipEchoHost set): a default config sends
-    // exactly the lookup body it sent before.
-    const installTime = ipEchoUrl(this.state.config.ipEchoHost)
-      ? installTimeString(attributionManager.installTimeMsValue())
-      : undefined;
+    const installTime = installTimeString(attributionManager.installTimeMsValue());
 
     // A reset() while this was prepared may have closed the lookup: an earlier request may have
     // reached the server for the user who left, so it is not sent for the next one.
@@ -1142,6 +1148,8 @@ export class DatalyrSDKCore {
       left: false,
     };
     const { anonymousId } = this.state;
+    const run = this.startRun;
+    const isCurrent = () => this.resets === resets && this.startRun === run;
     this.deferredLookupAsker = asker;
     this.deferredLookupSentAt = Date.now();
     const sent = await sendDeferredLookup('https://api.datalyr.com/attribution/deferred-lookup', {
@@ -1166,8 +1174,7 @@ export class DatalyrSDKCore {
         ...(anonymousId ? { anonymous_id: anonymousId } : {}),
         ...(attStatus !== undefined ? { att_status: attStatus } : {}),
         // The install's first SDK launch (ISO 8601 UTC, ms), on the first lookup and on
-        // every retry, so a late lookup can be judged against the install moment. Only
-        // with ipEchoHost set (see above).
+        // every retry, so a late lookup can be judged against the install moment.
         ...(installTime ? { install_time: installTime } : {}),
       }),
     });
@@ -1230,6 +1237,18 @@ export class DatalyrSDKCore {
       return;
     }
 
+    // The event about a miss. When the answer asks for the IPv4 note, it is sent from the
+    // background once the note is there or its time is over; nobody waits for that.
+    const reportMiss = async (reason: string, extra?: Record<string, any>): Promise<void> => {
+      const ask = ipNoteAsk(result);
+      if (!ask || !asker || !isCurrent() || !canRequestIpNote(anonymousId)) return report(false, reason, extra);
+      const waiting = asker;
+      this.ipNoteAskers.add(waiting);
+      this.ipNoteTask = requestIpNote(ask, anonymousId)
+        .then((text) => report(false, reason, extra, text ? { text, anonymousId, isCurrent } : undefined))
+        .finally(() => this.ipNoteAskers.delete(waiting));
+    };
+
     // `att_not_authorized` is not an answer about the match: the workspace matches iOS
     // installs only with ATT authorized, and it is not. Give the attempt back, stay
     // eligible, and re-run when ATT is granted (updateTrackingAuthorization or the next
@@ -1245,7 +1264,7 @@ export class DatalyrSDKCore {
       debugLog('Deferred lookup needs ATT authorization — retrying after it is granted');
       if (!this.attNotAuthorizedReported) {
         this.attNotAuthorizedReported = true;
-        await report(false, ATT_NOT_AUTHORIZED_REASON);
+        await reportMiss(ATT_NOT_AUTHORIZED_REASON);
       }
       return;
     }
@@ -1281,21 +1300,7 @@ export class DatalyrSDKCore {
         // no_web_traffic / request_failed / not_enabled: four very different problems
         // that all looked identical from here.
         debugLog('No deferred web attribution found for this IP');
-        const missExtra = { match_window_minutes: result.window_minutes };
-        // IP echo (off unless ipEchoHost is set AND the answer turns it on; see
-        // shouldFetchIpEchoToken): the miss event is sent from the background once the echo
-        // answered or timed out (3 s), with the token when one came back. initialize()
-        // does not wait for it. At most once per install.
-        const echoUrl = ipEchoUrl(this.state.config.ipEchoHost);
-        if (echoUrl && shouldFetchIpEchoToken(result, this.state.config.ipEchoHost) && (await this.claimIpEchoAttempt())) {
-          const missReasonForEvent = result.reason || 'no_candidates';
-          this.ipEchoMissTask = (async () => {
-            const token = await fetchIpV4Token(echoUrl);
-            await report(false, missReasonForEvent, token ? { ...missExtra, [IP_V4_TOKEN_FIELD]: token } : missExtra);
-          })().catch(() => {});
-          return;
-        }
-        await report(false, result.reason || 'no_candidates', missExtra);
+        await reportMiss(result.reason || 'no_candidates', { match_window_minutes: result.window_minutes });
         return;
       }
 
@@ -1378,17 +1383,6 @@ export class DatalyrSDKCore {
       // The server already answered, so this is a local merge/track failure, not a reason
       // to re-ask. Non-blocking — the email-based path still runs on identify().
       errorLog('Error merging deferred web attribution:', error as Error);
-    }
-  }
-
-  /** True the first time on this install, then false: the IP echo is asked at most once. */
-  private async claimIpEchoAttempt(): Promise<boolean> {
-    try {
-      if (await this.u.Storage.getItem<boolean>(this.u.STORAGE_KEYS.IP_ECHO_ATTEMPTED)) return false;
-      await this.u.Storage.setItem(this.u.STORAGE_KEYS.IP_ECHO_ATTEMPTED, true);
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -1616,6 +1610,7 @@ export class DatalyrSDKCore {
     reason: string,
     extra: Record<string, any> = {},
     moment?: EventMoment,
+    note?: LookupNote,
   ): Promise<void> {
     try {
       const data: Record<string, any> = {
@@ -1627,7 +1622,7 @@ export class DatalyrSDKCore {
       for (const [k, v] of Object.entries(extra)) {
         if (v !== undefined && v !== null) data[k] = v;
       }
-      if (moment) await this.trackAt('$attribution_match', data, moment);
+      if (moment || note) await this.trackAt('$attribution_match', data, moment, note);
       else await this.track('$attribution_match', data);
     } catch (error) {
       // Telemetry must never be able to break the bridge it is measuring.
@@ -1699,7 +1694,10 @@ export class DatalyrSDKCore {
       const { sessionId } = this.state;
 
       // An install lookup still in the air was asked by the user who leaves.
-      if (this.deferredLookupAsker && leaving.userId && !leaving.provisional) this.deferredLookupAsker.left = true;
+      // So was an earlier one whose event has yet to be sent.
+      if (leaving.userId && !leaving.provisional) {
+        for (const asker of [this.deferredLookupAsker, ...this.ipNoteAskers]) if (asker) asker.left = true;
+      }
       const lookupClosed = attributionManager.closeDeferredLookupIfSent();
 
       // Events that wait for the end of a slow start stay the leaving user's. Before the ids
